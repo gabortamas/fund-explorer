@@ -4,7 +4,10 @@ A portfolio project: help ordinary investors understand and compare EU retail fu
 using the documents every such fund must publish, mainly the PRIIPs Key Information
 Document (KID). The assistant informs; it does not recommend what to buy.
 
-## Current state and next steps (as of 26 Nov 2026)
+The goal is a hosted web product for small investors and financial advisors: find,
+compare and understand funds, with every fact traceable to its KID (see "Product").
+
+## Current state and next steps (as of 28 Nov 2026)
 
 **Where things stand**
 
@@ -19,12 +22,15 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 - **RAG track:** steps 1 (collection) and 2 (parsing) done. Step 3 (structured fields):
   34 fields defined; answer key for 5 KIDs drafted from the PDFs (spot-check by hand still
   to do); the rule-based extractor gets 100% of the answer key right and fills every
-  field for all 24 KIDs except one the KID does not state.
+  field for all 24 KIDs except one the KID does not state. Step 4 started: 4a (chunking)
+  done, 410 chunks from 24 KIDs (`fundrag chunk`).
 - **Infrastructure track:** stages A (housekeeping) and B (read-only REST API) done;
   stage C has the `Dockerfile` and `docker-compose.yml` (API + Postgres). The manifest
   can now live in a Postgres table (`fundrag db init`, `fundrag db import`).
-  **Parked on purpose** until there is something that needs it (parallel runs in
-  stage D). Without `FUNDRAG_DATABASE_URL` everything works without Docker.
+  **Parked (28 Nov):** the priority is the product, not the infrastructure tutorial.
+  The `Dockerfile` stays, because most hosting services can run a website straight
+  from one; Compose with Postgres, Airflow and Kubernetes are not planned for now.
+  Without `FUNDRAG_DATABASE_URL` everything works without Docker.
 - **Tests:** 98 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
@@ -38,22 +44,71 @@ Document (KID). The assistant informs; it does not recommend what to buy.
   containers) must use Postgres.
 - PDFs and parsed files live in local folders, which containers in Kubernetes do not
   share by default.
-- The agent's search knowledge is iShares-specific (the system prompt and the list of
-  issuer websites in `collect/verify.py`). A new issuer needs both extended.
+- Several parts still follow iShares wording or websites: the agent's system prompt,
+  the list of issuer websites in `collect/verify.py`, the regex field extractor and the
+  chunker's fund-name pattern. Next step 3 makes them issuer-agnostic.
 
 **Next steps, in order**
 
 1. **Spot-check the answer key** (10 values against the PDFs; initials in `checked_by`).
-2. **RAG step 4:** chunking and a hybrid index over the KID sections; naive RAG baseline.
-3. **Claude extractor (step 3b), when a second issuer is added.** The rules are written
-   for iShares wording and were developed while looking at all 24 KIDs, so their 100% is
-   expected and says little about other issuers. A Claude extractor earns its place on
-   KIDs whose wording the rules have never seen; it is scored on the same answer key.
+2. **RAG step 4**, in four parts (4a done):
+   - 4b: a keyword index (BM25) over the chunks; `fundrag search` to try it.
+   - 4c: a meaning index (embeddings), and the two combined into a hybrid search with
+     Reciprocal Rank Fusion. Open decision: local embedding model or the Voyage API.
+   - 4d: naive RAG baseline, `fundrag ask "..."`: retrieve the top chunks, Claude answers
+     from them only, with page citations. Retriever switchable (keyword / meaning /
+     hybrid), so step 5 can score each rung of the ablation ladder.
+3. **A second issuer (Vanguard), with every component kept issuer-agnostic.** One
+   pipeline for all issuers, plus a settings file for what differs between them; no
+   per-issuer copies of agents or extractors. Issuer-specific code only where a test on
+   that issuer's KIDs shows the universal version fails, and then as a small add-on.
+   - **Measure first:** collect 3-5 Vanguard KIDs, run every step unchanged, add them
+     to the answer key, and see what breaks.
+   - **`data/issuers.csv`:** name, official websites, where KIDs usually live, search
+     hints. The collector agent's prompt and the trusted-website check in
+     `collect/verify.py` read it, so a new issuer is a new row, not new code.
+   - **Parser:** stays universal (it splits at the headings the law prescribes); add
+     alternative wordings of sub-headings if an issuer needs them.
+   - **Claude extractor (step 3b)** as the universal default; the regex rules stay as a
+     free fast path where they are proven. The rules were written for iShares wording
+     while looking at all 24 KIDs, so their 100% says little about other issuers; both
+     extractors are scored on the same answer key, and the three consistency checks
+     guard either one.
+   - **Chunker:** take the fund name from the universe CSV or the extracted fields, not
+     from the iShares phrase `(the "Fund")`.
 4. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
    check (the agent accepts the first valid KID it finds, not necessarily the newest);
    a cheap rule before the agent once the corpus covers hundreds of funds.
-5. **Infrastructure, when it is needed:** MinIO (stage C part 3); Airflow (stage D), a
-   DAG that collects, identifies and parses, one task per fund.
+5. **The web product** (see "Product"), once step 4 answers questions: the screener
+   fields in the REST API, then a web front end that calls the API.
+6. **Infrastructure, only if the product needs it:** a hosting service that runs the
+   `Dockerfile`; MinIO, Airflow and Kubernetes are parked.
+
+## Product (target)
+
+A web page for two audiences, small investors and financial advisors, in four screens:
+
+| Screen | What the user does | Built from |
+|---|---|---|
+| Find funds | Filters a table of funds by asset class, risk class (1-7), costs, recommended holding period, accumulating or distributing, currency; each filter explained in a line | structured fields (step 3), no AI call |
+| Compare | 2-4 funds side by side: costs over time, the four performance scenarios, risk class; every number links to its KID page | structured fields, citations |
+| Ask | Questions about the funds on screen ("why is this one riskier?", "what would 10,000 EUR cost over 5 years?") | RAG and agent (steps 4-7), calculator tool |
+| My situation | Describes a goal; the assistant explains which KID facts matter for it (e.g. holding period and the unfavourable scenario for a 3-year horizon), without ranking funds by fit | agent, guardrail |
+
+Advisors additionally get client folders and an export of a comparison with its sources
+(PDF for the client file). The licensed advisor judges suitability; the tool does the
+research and the documentation.
+
+**The line the product must not cross.** Recommending a fund as suitable for a person
+is investment advice, which needs a licence (in Germany from BaFin). BaFin counts even
+a tool that asks only for horizon and amount and then names a fund; a disclaimer does
+not change that (ESMA supervisory briefing on the definition of advice under MiFID II,
+2023). So the product explains and compares; the user, or their advisor, chooses. The
+guardrail agent enforces this. To be checked with a lawyer before going public.
+
+Practical points for thousands of users: logins and a limit on Claude calls per user
+(every answer costs money), caching of common answers, and links to the issuer's own KID
+files instead of hosted copies (the KIDs are the issuers' copyright).
 
 ## Architecture (target)
 
@@ -72,7 +127,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 | 1 | Document collection with provenance manifest | done |
 | 2 | KID parsing into prescribed sections | done |
 | 3 | Structured KID field extraction + validation | rules extractor done; Claude extractor later |
-| 4 | Chunking and hybrid index; naive RAG baseline | |
+| 4 | Chunking and hybrid index; naive RAG baseline | chunking done |
 | 5 | Golden question set and evaluation harness | |
 | 6 | Agentic retrieval loop | |
 | 7 | Profiler, screener, writer, verifier | |
@@ -82,15 +137,16 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 
 ## Infrastructure track
 
-Alongside the RAG steps, the project is a hands-on tutorial in serving and running it:
+Alongside the RAG steps, the project was planned as a hands-on tutorial in serving and
+running it. Since 28 Nov the product comes first and stages C-E are parked:
 
 | Stage | Component | Status |
 |---|---|---|
 | A | Housekeeping: locked dependencies, data path that works in containers, GitHub remote | done |
 | B | Read-only REST API (FastAPI) over the corpus | done |
-| C | Docker image, then Docker Compose with Postgres and MinIO | image, Postgres done; parked |
-| D | Airflow DAG: collect, identify, parse, one task per fund | |
-| E | Kubernetes, Helm, Airflow on Kubernetes, Argo Workflows | |
+| C | Docker image, then Docker Compose with Postgres and MinIO | image, Postgres done; rest parked |
+| D | Airflow DAG: collect, identify, parse, one task per fund | parked |
+| E | Kubernetes, Helm, Airflow on Kubernetes, Argo Workflows | parked |
 
 ## Setup
 
@@ -205,6 +261,27 @@ percentages. A broken rule points at a misread value even without an answer key.
 The answer key (`data/gold/kid_fields_gold.csv`, explained in `data/gold/README.md`)
 holds 5 deliberately different KIDs. It was drafted by reading the PDFs, not the parsed
 text the extractors use, and is being spot-checked by hand.
+
+## Step 4: chunks, search index and a first RAG answer
+
+```bash
+fundrag chunk      # every parsed KID -> data/processed/chunks/kid_chunks.jsonl
+```
+
+A chunk is the piece of text that search finds and Claude reads. The chunker
+(`index/chunk.py`) cuts along the parsed sections: most are short and about one thing,
+so each becomes one chunk; only "Objectives" (3,300-4,700 characters) is split, at
+sentence ends, into parts of at most 1,800 characters that overlap by one sentence. The
+limit is just above the longest performance-scenarios section, so no table is cut.
+
+The KIDs of one issuer are nearly identical, and the fund's name appears only in the
+"Product" section. So every chunk starts with a header naming fund, ISIN, section and
+page, and search runs over header and text together:
+
+```
+Fund: iShares Core MSCI World UCITS ETF, USD Accu (ISIN IE00B4L5Y983)
+Section: What are the costs? > Costs over time (KID p. 3)
+```
 
 ## The REST API
 
