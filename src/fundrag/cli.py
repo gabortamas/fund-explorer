@@ -24,6 +24,8 @@ IsinsArg = typer.Argument(None, help="ISINs to look for")
 MissingOpt = typer.Option(False, "--missing", help="Every fund in the universe without a KID")
 DryRunOpt = typer.Option(False, "--dry-run", help="Check the links found, but store nothing")
 MethodOpt = typer.Option("rules", "--method", help="Extractor: rules")
+IsinFilterOpt = typer.Option(None, "--isin", help="Only this fund (repeat for several)")
+SectionFilterOpt = typer.Option(None, "--section", help="Only this section key")
 ModelOpt = typer.Option(None, "--model", help="Claude model (default: FUNDRAG_AGENT_MODEL or claude-sonnet-5-5)")
 
 
@@ -250,6 +252,63 @@ def evaluate(method: str = MethodOpt) -> None:
         typer.echo("\nMistakes (ISIN, field, answer key, extracted):")
         for isin, f, expected, got in result.mistakes:
             typer.echo(f"  {isin}  {f}: {expected!r} vs {got!r}")
+
+
+@app.command()
+def chunk() -> None:
+    """Cut every parsed KID into chunks for search (data/processed/chunks/)."""
+    from collections import Counter
+
+    from fundrag.index.chunk import chunk_all
+
+    path, chunks = chunk_all()
+    if not chunks:
+        typer.echo("No parsed KIDs. Run `fundrag parse` first.")
+        return
+    n_docs = len({c.doc_id for c in chunks})
+    lengths = sorted(len(c.text) for c in chunks)
+    typer.echo(f"{len(chunks)} chunks from {n_docs} KIDs -> {path}")
+    typer.echo(f"Text length: shortest {lengths[0]}, median {lengths[len(lengths) // 2]}, "
+               f"longest {lengths[-1]} characters")  # fmt: skip
+    split = Counter(c.section_key for c in chunks if c.piece > 0)
+    if split:
+        typer.echo("Sections cut into several parts: "
+                   + ", ".join(f"{k} ({n} extra parts)" for k, n in split.items()))  # fmt: skip
+
+
+@app.command()
+def search(
+    query: str = typer.Argument(..., help='The question, in quotes: "ongoing costs MSCI World"'),
+    k: int = typer.Option(5, "--k", help="How many chunks to show"),
+    isin: list[str] = IsinFilterOpt,
+    section: list[str] = SectionFilterOpt,
+    explain: bool = typer.Option(False, "--explain", help="Show each word's share of the score"),
+) -> None:
+    """Keyword search (BM25) over the chunks; run `fundrag chunk` first."""
+    from fundrag.index.base import Filters
+    from fundrag.index.chunk import chunks_path
+    from fundrag.index.keyword import KeywordIndex, tokenize
+
+    if not chunks_path().exists():
+        typer.echo("No chunks yet. Run `fundrag chunk` first.")
+        raise typer.Exit(1)
+    index = KeywordIndex.from_file()
+    filters = Filters(isins=isin or None, section_keys=section or None)
+    hits = index.search(query, k=k, filters=filters)
+    typer.echo(f"Search words: {' '.join(tokenize(query))}\n")
+    if not hits:
+        typer.echo("No chunk contains any of these words.")
+        return
+    for h in hits:
+        c = h.chunk
+        snippet = " ".join(c.text.split())[:160]
+        typer.echo(f"{h.rank}. score {h.score:.2f}  {c.isin}  {c.section_title}  ({c.citation})")
+        typer.echo(f"   {c.fund_name}")
+        typer.echo(f"   {snippet}...")
+        if explain:
+            parts = index.explain(query, c.chunk_id)
+            typer.echo("   " + ", ".join(f"{w} {s:.2f}" for w, s in parts.items() if s))
+        typer.echo("")
 
 
 # ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 28 Nov 2026)
+## Current state and next steps (as of 29 Nov 2026)
 
 **Where things stand**
 
@@ -22,8 +22,9 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 - **RAG track:** steps 1 (collection) and 2 (parsing) done. Step 3 (structured fields):
   34 fields defined; answer key for 5 KIDs drafted from the PDFs (spot-check by hand still
   to do); the rule-based extractor gets 100% of the answer key right and fills every
-  field for all 24 KIDs except one the KID does not state. Step 4 started: 4a (chunking)
-  done, 410 chunks from 24 KIDs (`fundrag chunk`).
+  field for all 24 KIDs except one the KID does not state. Step 4 under way: 4a (chunking)
+  done, 410 chunks from 24 KIDs (`fundrag chunk`); 4b (keyword search, `fundrag search`)
+  done.
 - **Infrastructure track:** stages A (housekeeping) and B (read-only REST API) done;
   stage C has the `Dockerfile` and `docker-compose.yml` (API + Postgres). The manifest
   can now live in a Postgres table (`fundrag db init`, `fundrag db import`).
@@ -51,14 +52,28 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 **Next steps, in order**
 
 1. **Spot-check the answer key** (10 values against the PDFs; initials in `checked_by`).
-2. **RAG step 4**, in four parts (4a done):
+2. **RAG step 4**, in four parts (4a and 4b done). The chunk record is kept general (document
+   type, issuer, section path), because more document types follow (see "Data sources").
    - 4b: a keyword index (BM25) over the chunks; `fundrag search` to try it.
    - 4c: a meaning index (embeddings), and the two combined into a hybrid search with
      Reciprocal Rank Fusion. Open decision: local embedding model or the Voyage API.
    - 4d: naive RAG baseline, `fundrag ask "..."`: retrieve the top chunks, Claude answers
      from them only, with page citations. Retriever switchable (keyword / meaning /
      hybrid), so step 5 can score each rung of the ablation ladder.
-3. **A second issuer (Vanguard), with every component kept issuer-agnostic.** One
+3. **Past performance documents** (and previous performance scenarios), the first
+   document type after the KID: one per fund, on the same issuer page (the KIDs link to
+   them), short, layout set by the regulation. Feeds the compare screen. Teaches the
+   collector and the manifest more than one document type, with little risk.
+4. **Prospectuses for the 7 umbrellas** of the 24 funds (iShares III plc: 7 funds,
+   iShares plc: 5, iShares II, IV and VII: 3 each, iShares V: 2, iShares VI: 1). Few
+   documents, but hundreds of pages each. New: documents-to-funds becomes many-to-many
+   (one prospectus covers every sub-fund of its umbrella), a parser that follows the
+   document's own structure (contents, numbered headings), and filtering by fund and
+   document in search. This is where RAG and the agent have real work to do.
+5. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
+   three are about variety between issuers. Factsheets also come out monthly, so they
+   need a refresh and a history of values (the first real job for a scheduler).
+   Every component stays issuer-agnostic: one
    pipeline for all issuers, plus a settings file for what differs between them; no
    per-issuer copies of agents or extractors. Issuer-specific code only where a test on
    that issuer's KIDs shows the universal version fails, and then as a small add-on.
@@ -76,12 +91,12 @@ compare and understand funds, with every fact traceable to its KID (see "Product
      guard either one.
    - **Chunker:** take the fund name from the universe CSV or the extracted fields, not
      from the iShares phrase `(the "Fund")`.
-4. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
+6. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
    check (the agent accepts the first valid KID it finds, not necessarily the newest);
    a cheap rule before the agent once the corpus covers hundreds of funds.
-5. **The web product** (see "Product"), once step 4 answers questions: the screener
+7. **The web product** (see "Product"), once step 4 answers questions: the screener
    fields in the REST API, then a web front end that calls the API.
-6. **Infrastructure, only if the product needs it:** a hosting service that runs the
+8. **Infrastructure, only if the product needs it:** a hosting service that runs the
    `Dockerfile`; MinIO, Airflow and Kubernetes are parked.
 
 ## Product (target)
@@ -110,6 +125,28 @@ Practical points for thousands of users: logins and a limit on Claude calls per 
 (every answer costs money), caching of common answers, and links to the issuer's own KID
 files instead of hosted copies (the KIDs are the issuers' copyright).
 
+## Data sources: now and later
+
+The pipeline specialises by **document type** (whose structure the law often sets), not
+by issuer. A new document type means: the collector looks for it, a parser for it, and
+the same chunking and search as before. The manifest's `doc_type` already records it.
+
+| Source | What it adds beyond the KID | Use in the product | When |
+|---|---|---|---|
+| PRIIPs KID | risk class, holding period, scenarios, costs | everything so far | now |
+| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 3 |
+| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | next step 4 |
+| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 5 |
+| Holdings files (ETFs, often daily CSV) | every security and its weight | overlap between funds; graph layer | later |
+| SFDR annexes (Article 8/9 templates) | Article 6/8/9 class, sustainability characteristics | ESG filter and questions | later |
+| EMT / EET data templates (FinDatEx) | costs and the issuer's own **target market**; ESG data, machine-readable | "my situation" screen, without advice | later |
+| Annual and semi-annual reports | costs actually paid, turnover, securities-lending income | deeper questions, checks | later |
+| Regulators' registers, tax status | where a fund may be sold; e.g. German partial tax exemption | screener filters | later |
+
+**ESAP**, the EU's single access point run by ESMA, opens to the public from July 2027;
+UCITS, PRIIPs and SFDR information is due in it from January 2028, with an API. If that
+works as planned, the collector agent could largely become a download.
+
 ## Architecture (target)
 
 - **Ingestion (offline):** collect → parse → extract structured KID fields → chunk → index
@@ -127,7 +164,7 @@ files instead of hosted copies (the KIDs are the issuers' copyright).
 | 1 | Document collection with provenance manifest | done |
 | 2 | KID parsing into prescribed sections | done |
 | 3 | Structured KID field extraction + validation | rules extractor done; Claude extractor later |
-| 4 | Chunking and hybrid index; naive RAG baseline | chunking done |
+| 4 | Chunking and hybrid index; naive RAG baseline | chunking, keyword search done |
 | 5 | Golden question set and evaluation harness | |
 | 6 | Agentic retrieval loop | |
 | 7 | Profiler, screener, writer, verifier | |
@@ -282,6 +319,38 @@ page, and search runs over header and text together:
 Fund: iShares Core MSCI World UCITS ETF, USD Accu (ISIN IE00B4L5Y983)
 Section: What are the costs? > Costs over time (KID p. 3)
 ```
+
+### Keyword search (BM25)
+
+```bash
+fundrag search "ongoing costs Core MSCI World"
+fundrag search "performance scenarios" --isin IE00BF4RFH31      # only this fund
+fundrag search "transaction costs" --section composition_of_costs --k 3
+fundrag search "lose all my money" --explain                     # each word's share
+```
+
+`index/keyword.py` ranks chunks with BM25, the standard keyword formula: a chunk scores
+for each question word it contains, more for rare words (inverse document frequency),
+with diminishing returns for repeats and a small penalty for long chunks. Words are lower
+case, without stopwords, with plurals folded ("costs" -> "cost"); numbers and ISINs stay
+whole. The index is built in memory at each start (well under a second). `index/base.py`
+defines what every search returns (`Hit`) and the filters, so the RAG step can swap
+keyword, meaning and hybrid search.
+
+What the first tries show:
+
+- **Strong on exact strings.** An ISIN or a fund name finds the right fund at once.
+- **Fund words outweigh section words.** Every chunk's header repeats the fund name, so
+  "MSCI World Small Cap performance scenarios" returns that fund's chunks, but not the
+  scenarios section first. With `--isin` the right section comes first. Filtering by fund
+  is the cure, which is why the filters exist.
+- **Facts spread over two sections.** "emerging markets" alone finds the three EM funds
+  (their Objectives say it). But "emerging markets risk indicator" returns other funds'
+  risk sections: the EM funds' risk chunk never says "emerging" (its header says "MSCI
+  EM"). The cure is two steps, first find the fund, then search inside it with a
+  filter, which is a job for the agent (steps 6-7). Search by meaning (4c) may help a
+  little with wordings like "EM" versus "emerging".
+- **Boilerplate ties.** Sections that are identical in all 24 KIDs score identically.
 
 ## The REST API
 
