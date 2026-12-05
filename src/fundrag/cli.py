@@ -446,5 +446,137 @@ def db_import(path: Path = JsonlOpt) -> None:
                f"{len(records) - added} were already in the database.")
 
 
+
+# ---------------------------------------------------------------------------
+# `fundrag bench ...`: step 5, measuring search and answers on test questions
+
+bench_app = typer.Typer(help="Step 5: test questions with known answers.", no_args_is_help=True)
+app.add_typer(bench_app, name="bench")
+MethodsOpt = typer.Option(None, "--method", "-m", help="keyword, meaning, hybrid (repeatable)")
+
+
+def _bench_inputs():
+    from fundrag.bench import questions as bq
+    from fundrag.index.chunk import chunks_path, load_chunks
+
+    if not chunks_path().exists():
+        typer.echo("No chunks yet. Run `fundrag chunk` first.")
+        raise typer.Exit(1)
+    if not bq.questions_path().exists():
+        typer.echo("No test questions yet. Run `fundrag bench questions` first.")
+        raise typer.Exit(1)
+    return bq.load(), load_chunks()
+
+
+def _runs_dir() -> Path:
+    path = config.DATA_DIR / "eval" / "runs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@bench_app.command("questions")
+def bench_questions() -> None:
+    """Generate the test questions from the extracted fields (data/eval/questions.jsonl)."""
+    from collections import Counter
+
+    from fundrag.bench import questions as bq
+    from fundrag.index.chunk import load_chunks
+
+    names: dict[str, str] = {}
+    for c in load_chunks():
+        names.setdefault(c.isin, c.fund_name)
+    questions = bq.generate(bq.load_fields(), names)
+    path = bq.save(questions)
+    kinds = Counter(q.kind for q in questions)
+    typer.echo(f"{len(questions)} questions -> {path}")
+    typer.echo("  " + ", ".join(f"{k}: {n}" for k, n in kinds.items()))
+
+
+@bench_app.command("search")
+def bench_search(method: list[str] = MethodsOpt) -> None:
+    """Score the search methods: is the right passage among the 5 Claude would get? Free."""
+    import csv
+    from datetime import UTC, datetime
+
+    from fundrag.bench.scoring import score_search, summarise_search
+    from fundrag.index.hybrid import open_retriever
+    from fundrag.index.semantic import StaleIndexError
+
+    questions, corpus = _bench_inputs()
+    methods = method or ["keyword", "meaning", "hybrid"]
+    try:
+        retrievers = {m: open_retriever(m) for m in methods}
+    except (StaleIndexError, ValueError) as err:
+        typer.echo(str(err))
+        raise typer.Exit(1) from err
+    results = score_search(questions, retrievers, corpus)
+    summary = summarise_search(results)
+    kinds = ["single", "comparison", "general", "all"]
+    typer.echo("Share of questions whose answer is among the 5 passages (MRR in brackets)\n")
+    typer.echo(f"{'':10}" + "".join(f"{k:>20}" for k in kinds))
+    for m in methods:
+        cells = []
+        for k in kinds:
+            n, hit, mrr = summary.get((m, k), (0, 0.0, 0.0))
+            cells.append(f"{hit:>8.0%} ({mrr:.2f}) n={n:<3}" if n else f"{'-':>20}")
+        typer.echo(f"{m:10}" + "".join(f"{c:>20}" for c in cells))
+    path = _runs_dir() / f"{datetime.now(UTC):%Y%m%d_%H%M%S}_search.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["question_id", "kind", "method", "rank"])
+        for r in results:
+            writer.writerow([r.question_id, r.kind, r.method, r.rank or ""])
+    typer.echo(f"\nPer question -> {path}")
+
+
+@bench_app.command("answers")
+def bench_answers(
+    n: int = typer.Option(40, "--n", help="How many questions (a fixed, balanced sample)"),
+    method: str = MethodSearchOpt,
+    model: str = typer.Option(None, "--model", help="Claude model for the answers"),
+) -> None:
+    """Score the answers on a sample of questions. Costs one Claude call per question."""
+    import json
+    from collections import defaultdict
+    from datetime import UTC, datetime
+
+    from fundrag.bench.scoring import sample, score_answers
+    from fundrag.index.hybrid import open_retriever
+    from fundrag.index.semantic import StaleIndexError
+
+    questions, corpus = _bench_inputs()
+    chosen = sample(questions, n)
+    try:
+        retriever = open_retriever(method)
+    except (StaleIndexError, ValueError) as err:
+        typer.echo(str(err))
+        raise typer.Exit(1) from err
+    typer.echo(f"{len(chosen)} questions, {method} search; one Claude call each...\n")
+    # Each result is written as soon as it arrives, so an interrupted run keeps what it paid for.
+    path = _runs_dir() / f"{datetime.now(UTC):%Y%m%d_%H%M%S}_answers_{method}.jsonl"
+    fh = path.open("w", encoding="utf-8")
+
+    def show(r):
+        fh.write(json.dumps(r.model_dump(), ensure_ascii=False) + "\n")
+        fh.flush()
+        typer.echo(f"  {'ok  ' if r.correct else 'FAIL'} {r.kind:12} {r.question[:80]}")
+
+    try:
+        results = score_answers(chosen, retriever, corpus, method, model=model, on_result=show)
+    finally:
+        fh.close()
+    by_kind = defaultdict(list)
+    for r in results:
+        by_kind[r.kind].append(r.correct)
+        by_kind["all"].append(r.correct)
+    typer.echo("\nCorrect answers:")
+    for kind, oks in by_kind.items():
+        typer.echo(f"  {kind:12} {sum(oks)}/{len(oks)}  ({sum(oks) / len(oks):.0%})")
+    tokens_in = sum(r.input_tokens for r in results)
+    tokens_out = sum(r.output_tokens for r in results)
+    typer.echo(f"Tokens: {tokens_in} in, {tokens_out} out (answers only; judge calls are tiny)")
+    typer.echo(f"Per question, with the full answers -> {path}")
+
+
 if __name__ == "__main__":
     app()

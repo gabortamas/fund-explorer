@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 5 Dec 2026)
+## Current state and next steps (as of 5 Dec 2026, evening)
 
 **Where things stand**
 
@@ -20,13 +20,20 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   2 of those 3 were named in the prompt's examples at the time (since removed), so
   only one of them counts as a fair test.
 - **RAG track:** steps 1 (collection) and 2 (parsing) done. Step 3 (structured fields):
-  34 fields defined; answer key for 5 KIDs drafted from the PDFs (spot-check by hand still
-  to do); the rule-based extractor gets 100% of the answer key right and fills every
+  34 fields defined; answer key for 5 KIDs drafted by Claude from the PDFs (not checked
+  by hand: decided 5 Dec to skip manual checks and spend the time on RAG and agent
+  design; see "Known limits"); the rule-based extractor gets 100% of the answer key right and fills every
   field for all 24 KIDs except one the KID does not state. Step 4 built: chunking (410
   chunks, `fundrag chunk`), keyword search, search by meaning with a local model
   (`fundrag embed`, run on the laptop on 3 Dec) and hybrid search (`fundrag search`),
   and the naive RAG baseline (`fundrag ask`), which merges identical passages before
   Claude answers. First comparison of the three searches: see "First observations".
+  Step 5 built: 218 test questions generated from the fields, and automatic scoring of
+  search (`fundrag bench search`, free) and answers (`fundrag bench answers`). Baseline
+  run on 5 Dec (see "Baseline"): keyword search best (right passage found for 65% of
+  single-fund questions), hybrid 62%, meaning 47%; all three 0% for comparisons.
+  Answers: 26/40 correct; every failure was a search miss that Claude reported honestly
+  ("the passages don't say"); no wrong or invented values.
 - **Infrastructure track:** stages A (housekeeping) and B (read-only REST API) done;
   stage C has the `Dockerfile` and `docker-compose.yml` (API + Postgres). The manifest
   can now live in a Postgres table (`fundrag db init`, `fundrag db import`).
@@ -34,7 +41,7 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   The `Dockerfile` stays, because most hosting services can run a website straight
   from one; Compose with Postgres, Airflow and Kubernetes are not planned for now.
   Without `FUNDRAG_DATABASE_URL` everything works without Docker.
-- **Tests:** 160 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Tests:** 185 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -50,17 +57,24 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 - Several parts still follow iShares wording or websites: the agent's system prompt,
   the list of issuer websites in `collect/verify.py`, the regex field extractor and the
   chunker's fund-name pattern. Next step 5 makes them issuer-agnostic.
+- The answer key (`data/gold/`) was drafted by Claude and never checked against the PDFs
+  by a person. The extracted fields match it 100%, and the step-5 test questions take
+  their correct answers from those fields, so an error in the answer key would pass
+  unnoticed through all three. Accepted on purpose (5 Dec); a 10-value spot-check
+  would close the gap.
 
 **Next steps, in order**
 
-1. **Spot-check the answer key** (10 values against the PDFs; initials in `checked_by`).
-2. **RAG step 5: measure.** Try `fundrag ask` on a handful of questions first. Then a
-   set of about 30 questions with known answers (some about one fund, some about all,
-   some the KIDs cannot answer), and a script that scores both the search (is the right
-   passage in the top 5?) and the answers (correct, cited, no invented facts) for
-   keyword, meaning and hybrid search. Experiments worth scoring: smaller pieces for
-   search by meaning; embedding the text without the fund-name header; the number of
-   passages; the RRF constant.
+1. **Independent architecture review** by Claude Fable 5.2 in a separate chat (it has
+   not seen this one), with the baseline numbers in hand, before building the agent.
+2. **The agent (step 6, moved forward).** The baseline shows search, not Claude, is the
+   bottleneck: the question names a fund, search returns that fund's generic chunks,
+   not the section with the answer, and for comparisons two funds' chunks crowd each
+   other out. The fix is to find the fund first and search inside it, once per fund:
+   Claude with tools to look up a fund by name, search one fund's KID, and read the
+   extracted fields. Scored on the same questions against the baseline. Tuning
+   experiments (smaller pieces, no header in the vectors, better word folding, Haiku)
+   can be scored the same way later.
 3. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
@@ -166,7 +180,7 @@ works as planned, the collector agent could largely become a download.
 | 2 | KID parsing into prescribed sections | done |
 | 3 | Structured KID field extraction + validation | rules extractor done; Claude extractor later |
 | 4 | Chunking and hybrid index; naive RAG baseline | done |
-| 5 | Golden question set and evaluation harness | |
+| 5 | Golden question set and evaluation harness | built (generated questions); to run |
 | 6 | Agentic retrieval loop | |
 | 7 | Profiler, screener, writer, verifier | |
 | 8 | Graph layer | |
@@ -441,6 +455,77 @@ amount invested").
 One question is an anecdote; step 5 measures. Worth testing there: smaller pieces for
 search by meaning, and embedding the text without the fund-name header (for questions
 that name no fund, the fund name is noise to the model).
+
+## Step 5: measuring search and answers
+
+```bash
+fundrag bench questions            # 218 test questions -> data/eval/questions.jsonl
+fundrag bench search               # all three searches; free, under a minute
+fundrag bench answers              # 40 questions, hybrid search; 40 Claude calls
+fundrag bench answers -m keyword --model claude-haiku-5-5    # a variant
+```
+
+**Questions without manual work** (`bench/questions.py`). The 34 fields extracted per
+KID already hold the correct answers, so templates turn them into questions whose
+answer, and whose place in the KIDs (fund + section), are known:
+
+| Kind | Example | n | Correct when |
+|---|---|---|---|
+| single | "What is the risk class of iShares Core S&P 500 UCITS ETF, USD Accu?" | 192 | the value is in the answer, with valid citations |
+| comparison | "Which is riskier, A or B?" | 16 | both funds' values are in the answer |
+| general | "Can I lose all my money?" | 4 | it answers, with valid citations |
+| unanswerable | "What was the return of A last year?" | 6 | it says the KID does not contain it |
+
+8 single-fund templates x 24 funds, each template in two wordings (alternating by fund).
+The template questions name funds in full and ask one fact each, so they are easier
+than real users' questions: read the scores as an upper bound and as a fair comparison
+between methods and changes. And the correct answers come from the unchecked answer key
+(see "Known limits").
+
+**Scoring search** (`bench/scoring.py`, free). For each question and each method, the
+5 passages the RAG pipeline would give Claude (identical passages merged); found if
+every needed fund + section is among them. Reported: the share found ("hit rate at 5")
+and MRR (mean of 1/rank of the right passage, 0 if missing; 1.0 = always first).
+Per-question ranks go to `data/eval/runs/` (kept out of git).
+
+**Scoring answers** (one Claude call per question). The fixed sample of 40 (all general
+and unanswerable questions, 6 comparisons, single-fund questions spread over the
+templates; the same 40 every run) goes through `fundrag ask`. Plain code checks the
+values (e.g. 0.07 % found as "0.07%", 7490 as "7,490") and the citations. Whether an
+answer answers or declines is judged by Haiku with a one-word reply; that judge has not
+been checked against a person either.
+
+### Baseline (5 Dec)
+
+Search, all 218 questions with something to find (share found among the 5 passages; MRR):
+
+| | single (192) | comparison (16) | general (4) | all (212) |
+|---|---|---|---|---|
+| keyword | 65% (0.48) | 0% | 100% (1.00) | 60% (0.45) |
+| meaning | 47% (0.24) | 0% | 100% (0.83) | 45% (0.23) |
+| hybrid | 62% (0.37) | 0% | 100% (1.00) | 58% (0.35) |
+
+Answers, 40 questions, hybrid search, Sonnet: 26/40 correct. Single 16/24, comparison
+0/6, general 4/4, unanswerable 6/6. About 3,600 tokens in and 540 out per question.
+
+What it shows:
+
+- **Search is the bottleneck, not Claude.** All 14 failed answers were search misses,
+  and in all 14 Claude said the passages do not contain the answer. No wrong values,
+  no invented facts, unanswerable questions all declined.
+- **Keyword search is best; hybrid is slightly worse.** Search by meaning is weak on
+  these near-identical KIDs, and merging it in brings some of its misses along. These
+  test questions name funds exactly, which suits keyword search; vaguer real questions
+  may favour meaning more.
+- **Why the right passage is missing:** the question names a fund, so the fund name in
+  every chunk header pulls that fund's chunks up, but the generic ones ("Product",
+  "Purpose", the one-sentence "What are the costs?" introduction identical in all 24
+  KIDs) beat the section with the answer (e.g. "Composition of costs"). Comparisons
+  double this: two funds' generic chunks fill all five places. Also, "riskier" does not
+  match "risk" (word folding only handles plurals).
+- **What would fix it:** find the fund, then search inside it with the fund filter,
+  once per fund. That is the agent's job (step 6), and these numbers are what it has
+  to beat.
 
 ## The REST API
 

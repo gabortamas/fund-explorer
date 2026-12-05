@@ -12,6 +12,7 @@ data/manifest.jsonl
 data/processed/
 data/agent_runs/
 data/rag_runs/
+data/eval/runs/
 
 # Downloaded models: large, and re-downloadable
 data/models/
