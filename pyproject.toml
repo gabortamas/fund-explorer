@@ -8,7 +8,9 @@ authors = [{ name = "Tamas Gabor" }]
 dependencies = [
     "anthropic>=2.0",
     "fastapi>=0.115",
+    "fastembed>=0.9.1",
     "httpx>=0.27",
+    "numpy>=2.4.6",
     "pdfplumber>=0.11",
     "psycopg[binary]>=3.2",
     "pydantic>=2.7",

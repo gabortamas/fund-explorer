@@ -34,6 +34,14 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   single-fund questions), hybrid 62%, meaning 47%; all three 0% for comparisons.
   Answers: 26/40 correct; every failure was a search miss that Claude reported honestly
   ("the passages don't say"); no wrong or invented values.
+- **Architecture review (5 Dec, evening):** done by Claude Fable 5.2 in a separate
+  chat. Its measurement, keyword search on the same 212 questions: restricting search
+  to the right fund changes nothing while the fund's name is among the search words
+  (single 65%, comparisons 12%); with the name also removed, single 99%, comparisons
+  50% (the other half fail because "riskier" does not match "risk"). So the misses
+  come from the fund-name words, which favour the fund's shortest chunks ("Product",
+  "Purpose"), not from other funds' chunks. A whole KID is 14,000-16,000 characters,
+  about the tokens the 5 passages cost today.
 - **Infrastructure track:** stages A (housekeeping) and B (read-only REST API) done;
   stage C has the `Dockerfile` and `docker-compose.yml` (API + Postgres). The manifest
   can now live in a Postgres table (`fundrag db init`, `fundrag db import`).
@@ -65,8 +73,14 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **Independent architecture review** by Claude Fable 5.2 in a separate chat (it has
-   not seen this one), with the baseline numbers in hand, before building the agent.
+1. **Decide on the review's findings** (proposed before the agent): a fund list with
+   umbrella, fund and share class, and chunks that name every fund they apply to
+   (needed for prospectuses); test questions the extracted fields cannot answer,
+   vaguer fund names, advice-seeking questions, and "wrong value" counted apart from
+   "declined"; two baselines without an agent (fund name matched by plain code, then
+   search inside the fund; the whole KID as context); agent tools that read a KID
+   section or the fields (with document and page) instead of searching inside a
+   3-page KID.
 2. **The agent (step 6, moved forward).** The baseline shows search, not Claude, is the
    bottleneck: the question names a fund, search returns that fund's generic chunks,
    not the section with the answer, and for comparisons two funds' chunks crowd each
