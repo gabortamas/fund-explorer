@@ -24,6 +24,7 @@ IsinsArg = typer.Argument(None, help="ISINs to look for")
 MissingOpt = typer.Option(False, "--missing", help="Every fund in the universe without a KID")
 DryRunOpt = typer.Option(False, "--dry-run", help="Check the links found, but store nothing")
 MethodOpt = typer.Option("rules", "--method", help="Extractor: rules")
+MethodSearchOpt = typer.Option("hybrid", "--method", "-m", help="keyword, meaning or hybrid")
 IsinFilterOpt = typer.Option(None, "--isin", help="Only this fund (repeat for several)")
 SectionFilterOpt = typer.Option(None, "--section", help="Only this section key")
 ModelOpt = typer.Option(None, "--model", help="Claude model (default: FUNDRAG_AGENT_MODEL or claude-sonnet-5-5)")
@@ -277,38 +278,132 @@ def chunk() -> None:
 
 
 @app.command()
-def search(
-    query: str = typer.Argument(..., help='The question, in quotes: "ongoing costs MSCI World"'),
-    k: int = typer.Option(5, "--k", help="How many chunks to show"),
-    isin: list[str] = IsinFilterOpt,
-    section: list[str] = SectionFilterOpt,
-    explain: bool = typer.Option(False, "--explain", help="Show each word's share of the score"),
-) -> None:
-    """Keyword search (BM25) over the chunks; run `fundrag chunk` first."""
-    from fundrag.index.base import Filters
-    from fundrag.index.chunk import chunks_path
-    from fundrag.index.keyword import KeywordIndex, tokenize
+def embed() -> None:
+    """Build the meaning-search index: one vector per chunk, from a local model."""
+    import time
+
+    from fundrag.index.chunk import chunks_path, load_chunks
+    from fundrag.index.embed import LocalEmbedder
+    from fundrag.index.semantic import SemanticIndex
 
     if not chunks_path().exists():
         typer.echo("No chunks yet. Run `fundrag chunk` first.")
         raise typer.Exit(1)
-    index = KeywordIndex.from_file()
+    chunks = load_chunks()
+    typer.echo(f"Loading {config.EMBED_MODEL} (downloaded into {config.MODELS_DIR} "
+               "on first use)...")  # fmt: skip
+    embedder = LocalEmbedder()
+    start = time.perf_counter()
+    index = SemanticIndex.build(chunks, embedder)
+    seconds = time.perf_counter() - start
+    path = index.save()
+    typer.echo(f"{len(chunks)} chunks -> vectors of {index.vectors.shape[1]} numbers "
+               f"in {seconds:.1f} s -> {path}")  # fmt: skip
+    tokens = embedder.token_counts([c.search_text for c in chunks])
+    limit = max(tokens)
+    cut = [c.chunk_id for c, t in zip(chunks, tokens, strict=True) if t >= limit]
+    typer.echo(f"Tokens per chunk: median {sorted(tokens)[len(tokens) // 2]}, longest {limit}.")
+    if limit >= 512:
+        typer.echo(f"{len(cut)} chunks reach {limit} tokens, the most this model reads; "
+                   "their ends are seen only by keyword search.")  # fmt: skip
+
+
+@app.command()
+def search(
+    query: str = typer.Argument(..., help='The question, in quotes: "ongoing costs MSCI World"'),
+    k: int = typer.Option(5, "--k", help="How many chunks to show"),
+    method: str = MethodSearchOpt,
+    isin: list[str] = IsinFilterOpt,
+    section: list[str] = SectionFilterOpt,
+    explain: bool = typer.Option(False, "--explain", help="Keyword: each word's share"),
+) -> None:
+    """Search the chunks: keyword (BM25), meaning (embeddings) or hybrid (both, merged)."""
+    from fundrag.index.base import Filters
+    from fundrag.index.chunk import chunks_path
+    from fundrag.index.hybrid import open_retriever
+    from fundrag.index.keyword import KeywordIndex, tokenize
+    from fundrag.index.semantic import StaleIndexError
+
+    if not chunks_path().exists():
+        typer.echo("No chunks yet. Run `fundrag chunk` first.")
+        raise typer.Exit(1)
+    try:
+        retriever = open_retriever(method)
+    except (StaleIndexError, ValueError) as err:
+        typer.echo(str(err))
+        raise typer.Exit(1) from err
     filters = Filters(isins=isin or None, section_keys=section or None)
-    hits = index.search(query, k=k, filters=filters)
-    typer.echo(f"Search words: {' '.join(tokenize(query))}\n")
+    hits = retriever.search(query, k=k, filters=filters)
+    if method != "meaning":
+        typer.echo(f"Search words: {' '.join(tokenize(query))}")
+    typer.echo(f"Method: {method}\n")
     if not hits:
-        typer.echo("No chunk contains any of these words.")
+        typer.echo("Nothing found.")
         return
+    keyword_index = KeywordIndex.from_file() if explain and method != "meaning" else None
     for h in hits:
         c = h.chunk
         snippet = " ".join(c.text.split())[:160]
-        typer.echo(f"{h.rank}. score {h.score:.2f}  {c.isin}  {c.section_title}  ({c.citation})")
+        where = ""
+        if h.ranks:
+            where = "  [" + ", ".join(f"{m} #{r}" for m, r in h.ranks.items()) + "]"
+        typer.echo(f"{h.rank}. score {h.score:.4g}{where}  {c.isin}  {c.section_title}  "
+                   f"({c.citation})")  # fmt: skip
         typer.echo(f"   {c.fund_name}")
         typer.echo(f"   {snippet}...")
-        if explain:
-            parts = index.explain(query, c.chunk_id)
+        if keyword_index:
+            parts = keyword_index.explain(query, c.chunk_id)
             typer.echo("   " + ", ".join(f"{w} {s:.2f}" for w, s in parts.items() if s))
         typer.echo("")
+
+
+@app.command()
+def ask(
+    question: str = typer.Argument(..., help='The question, in quotes'),
+    method: str = MethodSearchOpt,
+    k: int = typer.Option(5, "--k", help="How many passages Claude gets"),
+    isin: list[str] = IsinFilterOpt,
+    model: str = typer.Option(None, "--model", help="Claude model (default: Sonnet)"),
+    show_passages: bool = typer.Option(False, "--show-passages", help="Print the passages"),
+) -> None:
+    """Answer a question from the KIDs (naive RAG): search, then Claude answers, citing."""
+    from fundrag.index.base import Filters
+    from fundrag.index.chunk import chunks_path, load_chunks
+    from fundrag.index.hybrid import open_retriever
+    from fundrag.index.semantic import StaleIndexError
+    from fundrag.rag.answer import DEFAULT_MODEL, save_answer
+    from fundrag.rag.answer import ask as rag_ask
+
+    if not chunks_path().exists():
+        typer.echo("No chunks yet. Run `fundrag chunk` first.")
+        raise typer.Exit(1)
+    try:
+        retriever = open_retriever(method)
+    except (StaleIndexError, ValueError) as err:
+        typer.echo(str(err))
+        raise typer.Exit(1) from err
+    answer = rag_ask(question, retriever, method=method, k=k, corpus=load_chunks(),
+                     filters=Filters(isins=isin or None), model=model or DEFAULT_MODEL)  # fmt: skip
+    typer.echo(f"\n{answer.text}\n")
+    typer.echo("Sources:")
+    n_funds = len({c.isin for c in load_chunks()})
+    for p in answer.passages:
+        mark = "" if p.n in answer.cited else "   (not cited)"
+        typer.echo(f"  [{p.n}] {p.section_title}: {p.source}{mark}")
+        if len(p.isins) == n_funds and n_funds > 1:
+            typer.echo(f"      funds: all {n_funds}")
+        elif len(p.isins) > 6:
+            typer.echo(f"      funds: {', '.join(p.isins[:6])} and {len(p.isins) - 6} more")
+        elif len(p.isins) > 1:
+            typer.echo(f"      funds: {', '.join(p.isins)}")
+        if show_passages:
+            typer.echo("      " + " ".join(p.text.split())[:400] + "...")
+    if answer.unknown_citations:
+        typer.echo(f"Warning: the answer cites passages that do not exist: "
+                   f"{answer.unknown_citations}")  # fmt: skip
+    path = save_answer(answer)
+    typer.echo(f"\n{answer.method} search, {answer.model or 'no Claude call'}, "
+               f"{answer.input_tokens} + {answer.output_tokens} tokens -> {path}")  # fmt: skip
 
 
 # ---------------------------------------------------------------------------

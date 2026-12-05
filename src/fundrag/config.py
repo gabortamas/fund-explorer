@@ -37,6 +37,12 @@ MANIFEST_PATH = DATA_DIR / "manifest.jsonl"  # one line per stored document vers
 PROCESSED_DIR = DATA_DIR / "processed"  # parsed text and, later, extracted fields
 AGENT_RUNS_DIR = DATA_DIR / "agent_runs"  # one JSON record per collector-agent run
 DEFAULT_UNIVERSE = UNIVERSE_DIR / "ishares_v1.csv"
+INDEX_DIR = PROCESSED_DIR / "index"  # search indexes built from the chunks (`fundrag embed`)
+MODELS_DIR = DATA_DIR / "models"  # downloaded local models (kept out of git)
+
+# The local embedding model for search by meaning (step 4c). Any text model fastembed
+# supports works; changing it means running `fundrag embed` again.
+EMBED_MODEL = os.environ.get("FUNDRAG_EMBED_MODEL") or "BAAI/bge-small-en-v1.5"
 
 # Where the manifest lives. If FUNDRAG_DATABASE_URL is set, in that Postgres database,
 # e.g. postgresql://fundrag:<password>@localhost:5432/fundrag (Docker Compose sets it for

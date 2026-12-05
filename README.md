@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 29 Nov 2026)
+## Current state and next steps (as of 5 Dec 2026)
 
 **Where things stand**
 
@@ -22,9 +22,11 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 - **RAG track:** steps 1 (collection) and 2 (parsing) done. Step 3 (structured fields):
   34 fields defined; answer key for 5 KIDs drafted from the PDFs (spot-check by hand still
   to do); the rule-based extractor gets 100% of the answer key right and fills every
-  field for all 24 KIDs except one the KID does not state. Step 4 under way: 4a (chunking)
-  done, 410 chunks from 24 KIDs (`fundrag chunk`); 4b (keyword search, `fundrag search`)
-  done.
+  field for all 24 KIDs except one the KID does not state. Step 4 built: chunking (410
+  chunks, `fundrag chunk`), keyword search, search by meaning with a local model
+  (`fundrag embed`, run on the laptop on 3 Dec) and hybrid search (`fundrag search`),
+  and the naive RAG baseline (`fundrag ask`), which merges identical passages before
+  Claude answers. First comparison of the three searches: see "First observations".
 - **Infrastructure track:** stages A (housekeeping) and B (read-only REST API) done;
   stage C has the `Dockerfile` and `docker-compose.yml` (API + Postgres). The manifest
   can now live in a Postgres table (`fundrag db init`, `fundrag db import`).
@@ -32,7 +34,7 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   The `Dockerfile` stays, because most hosting services can run a website straight
   from one; Compose with Postgres, Airflow and Kubernetes are not planned for now.
   Without `FUNDRAG_DATABASE_URL` everything works without Docker.
-- **Tests:** 98 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Tests:** 160 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -47,19 +49,18 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   share by default.
 - Several parts still follow iShares wording or websites: the agent's system prompt,
   the list of issuer websites in `collect/verify.py`, the regex field extractor and the
-  chunker's fund-name pattern. Next step 3 makes them issuer-agnostic.
+  chunker's fund-name pattern. Next step 5 makes them issuer-agnostic.
 
 **Next steps, in order**
 
 1. **Spot-check the answer key** (10 values against the PDFs; initials in `checked_by`).
-2. **RAG step 4**, in four parts (4a and 4b done). The chunk record is kept general (document
-   type, issuer, section path), because more document types follow (see "Data sources").
-   - 4b: a keyword index (BM25) over the chunks; `fundrag search` to try it.
-   - 4c: a meaning index (embeddings), and the two combined into a hybrid search with
-     Reciprocal Rank Fusion. Open decision: local embedding model or the Voyage API.
-   - 4d: naive RAG baseline, `fundrag ask "..."`: retrieve the top chunks, Claude answers
-     from them only, with page citations. Retriever switchable (keyword / meaning /
-     hybrid), so step 5 can score each rung of the ablation ladder.
+2. **RAG step 5: measure.** Try `fundrag ask` on a handful of questions first. Then a
+   set of about 30 questions with known answers (some about one fund, some about all,
+   some the KIDs cannot answer), and a script that scores both the search (is the right
+   passage in the top 5?) and the answers (correct, cited, no invented facts) for
+   keyword, meaning and hybrid search. Experiments worth scoring: smaller pieces for
+   search by meaning; embedding the text without the fund-name header; the number of
+   passages; the RRF constant.
 3. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
@@ -164,7 +165,7 @@ works as planned, the collector agent could largely become a download.
 | 1 | Document collection with provenance manifest | done |
 | 2 | KID parsing into prescribed sections | done |
 | 3 | Structured KID field extraction + validation | rules extractor done; Claude extractor later |
-| 4 | Chunking and hybrid index; naive RAG baseline | chunking, keyword search done |
+| 4 | Chunking and hybrid index; naive RAG baseline | done |
 | 5 | Golden question set and evaluation harness | |
 | 6 | Agentic retrieval loop | |
 | 7 | Profiler, screener, writer, verifier | |
@@ -351,6 +352,95 @@ What the first tries show:
   filter, which is a job for the agent (steps 6-7). Search by meaning (4c) may help a
   little with wordings like "EM" versus "emerging".
 - **Boilerplate ties.** Sections that are identical in all 24 KIDs score identically.
+
+### Search by meaning, and hybrid search
+
+```bash
+uv add fastembed numpy          # once: the local-model library and numbers library
+fundrag embed                   # once, and after every `fundrag chunk`
+fundrag search "Can I lose all my money?" --method meaning
+fundrag search "Can I lose all my money?"                  # hybrid, the default
+fundrag search "ongoing costs" -m keyword --explain
+```
+
+**Embeddings** (`index/embed.py`). A small neural network turns each text into 384
+numbers, a point in space, trained so that texts of similar meaning land close together.
+Closeness is the cosine of the angle between two points; with every vector scaled to
+length 1 it is just the dot product. The model is `BAAI/bge-small-en-v1.5` (33 million
+parameters, 67 MB, English, reads up to 512 tokens), run on the laptop's CPU by
+`fastembed` with ONNX Runtime, a lean engine for trained networks (much smaller than
+PyTorch). It is downloaded once into `data/models/` (kept out of git); after that
+everything runs offline. Another model: set `FUNDRAG_EMBED_MODEL` and run `fundrag embed`
+again. `fundrag embed` reports how many chunks reach the 512-token limit; the model does
+not see their ends, keyword search still does.
+
+**The meaning index** (`index/semantic.py`). `fundrag embed` saves one vector per chunk in
+`data/processed/index/vectors.npy` (a 410 x 384 matrix), with `vectors.json` saying which
+model and which chunks. A search embeds the question and multiplies: the cosine with every
+chunk at once. No vector database: with a few thousand chunks a matrix in memory is
+instant; pgvector in Postgres is the natural step once the product is hosted. If the
+chunks or the model changed since, loading refuses and asks for `fundrag embed`.
+
+**Hybrid search** (`index/hybrid.py`). Keyword and meaning search fail in different places,
+so both run (top 50 each) and their rankings are merged with Reciprocal Rank Fusion: each
+chunk scores the sum of 1 / (60 + its rank) over the two lists. Ranks, not scores, because
+a BM25 score and a cosine are on unrelated scales. A chunk both searches place fairly high
+beats one that only one search loves. The output shows each chunk's two ranks, e.g.
+`[keyword #25, meaning #1]`.
+
+### Answering questions: the naive RAG baseline
+
+```bash
+fundrag ask "Can I lose all my money?"
+fundrag ask "What are the ongoing costs?" --isin IE00B4L5Y983
+fundrag ask "Is the S&P 500 ETF riskier than the MSCI World ETF?" --show-passages
+fundrag ask "..." -m keyword          # the same with keyword search only
+```
+
+RAG (retrieval-augmented generation): first find the relevant KID passages, then let
+Claude answer from them, and only from them, citing each claim. `rag/answer.py`:
+
+1. Search (hybrid by default), 25 results.
+2. Merge identical passages (`index/dedupe.py`): results whose text is word-for-word the
+   same become one passage that lists every fund whose KID contains it, also the copies
+   the search did not return. Only identical texts merge: the 24 risk-indicator
+   sections are 6 distinct texts (one per risk class), and those stay apart.
+3. Keep the best 5 passages, numbered [1]-[5], and send them with the question to
+   Claude (Sonnet by default; `--model` or `FUNDRAG_ANSWER_MODEL` to change). The rules
+   in the system prompt: use only the passages, cite them, copy numbers exactly, say
+   when the passages do not answer the question, plain language, and inform but never
+   advise.
+4. Print the answer and the sources (which passages were cited, which funds they apply
+   to), warn if the answer cites a passage that does not exist, and save the full
+   record in `data/rag_runs/` (kept out of git) for step 5.
+
+"Naive" because it is one fixed pipeline: it does not decide what to search, filter by
+fund on its own, or search again when the passages do not answer. That is the agent's
+job (steps 6-7), and this baseline is what the agent must beat.
+
+### First observations (5 Dec)
+
+One question, "Can I lose all my money?", through the three searches (top 5, before
+merging). The KID answers it in two sections: Risk indicator ("you could lose some or
+all of your investment") and Intended retail investor ("able to bear losses up to the
+amount invested").
+
+- **Keyword:** good. Both sections, because "lose" and "money" occur in them.
+- **Meaning:** off target. All five were "What happens if BlackRock is unable to pay
+  out?" (losses only if the manager defaults); the risk sections came 22nd-42nd. Likely
+  causes: the key sentence is a small part of a long chunk full of table text, which
+  dilutes its vector; and the small model scores everything alike (0.655-0.662), so
+  tiny differences such as the depositary's name decide the order.
+- **Hybrid:** the best. Risk indicator first: keyword ranked it high and meaning mid-list,
+  and the merged ranking put it on top, which is what the merging is for.
+- **But the same paragraph five times.** The question named no fund, and the section is
+  nearly identical in all KIDs, so five copies crowded out everything else. This is why
+  4d merges identical passages: the same question now gives Intended retail investor
+  (identical in all 24 KIDs) and the four distinct risk-indicator texts.
+
+One question is an anecdote; step 5 measures. Worth testing there: smaller pieces for
+search by meaning, and embedding the text without the fund-name header (for questions
+that name no fund, the fund name is noise to the model).
 
 ## The REST API
 

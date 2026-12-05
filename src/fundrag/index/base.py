@@ -20,6 +20,7 @@ class Hit(BaseModel):
     rank: int  # 1 = best
     score: float  # only comparable within one search method, not across methods
     chunk: Chunk
+    ranks: dict[str, int] = {}  # hybrid only: e.g. {"keyword": 3, "meaning": 1}
 
 
 class Filters(BaseModel):
