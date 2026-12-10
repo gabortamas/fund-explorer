@@ -256,6 +256,30 @@ def evaluate(method: str = MethodOpt) -> None:
 
 
 @app.command()
+def funds() -> None:
+    """Rebuild the fund hierarchy (umbrella > fund > share class) from the parsed KIDs."""
+    from fundrag import funds as fund_table
+
+    rows = fund_table.build_from_kids()
+    if not rows:
+        typer.echo("No parsed KIDs. Run `fundrag parse` first.")
+        raise typer.Exit(1)
+    path = fund_table.save(rows)
+    tree = fund_table.Funds(rows).umbrellas()
+    n_funds = sum(len(f) for f in tree.values())
+    typer.echo(f"{len(rows)} share classes, {n_funds} funds, {len(tree)} umbrellas -> {path}\n")
+    for umbrella, by_fund in sorted(tree.items()):
+        typer.echo(umbrella)
+        for fund, classes in sorted(by_fund.items()):
+            typer.echo(f"  {fund}")
+            for c in classes:
+                typer.echo(f"    {c.isin}  {c.share_class}")
+    missing = [r.isin for r in rows if not r.umbrella]
+    if missing:
+        typer.echo(f"\nUmbrella not found in the KID of: {', '.join(missing)}")
+
+
+@app.command()
 def chunk() -> None:
     """Cut every parsed KID into chunks for search (data/processed/chunks/)."""
     from collections import Counter
@@ -347,7 +371,7 @@ def search(
         where = ""
         if h.ranks:
             where = "  [" + ", ".join(f"{m} #{r}" for m, r in h.ranks.items()) + "]"
-        typer.echo(f"{h.rank}. score {h.score:.4g}{where}  {c.isin}  {c.section_title}  "
+        typer.echo(f"{h.rank}. score {h.score:.4g}{where}  {', '.join(c.isins)}  {c.section_title}  "
                    f"({c.citation})")  # fmt: skip
         typer.echo(f"   {c.fund_name}")
         typer.echo(f"   {snippet}...")
@@ -386,7 +410,7 @@ def ask(
                      filters=Filters(isins=isin or None), model=model or DEFAULT_MODEL)  # fmt: skip
     typer.echo(f"\n{answer.text}\n")
     typer.echo("Sources:")
-    n_funds = len({c.isin for c in load_chunks()})
+    n_funds = len({i for c in load_chunks() for i in c.isins})
     for p in answer.passages:
         mark = "" if p.n in answer.cited else "   (not cited)"
         typer.echo(f"  [{p.n}] {p.section_title}: {p.source}{mark}")
@@ -484,7 +508,8 @@ def bench_questions() -> None:
 
     names: dict[str, str] = {}
     for c in load_chunks():
-        names.setdefault(c.isin, c.fund_name)
+        if c.scope == "share_class":
+            names.setdefault(c.isins[0], c.fund_name)
     questions = bq.generate(bq.load_fields(), names)
     path = bq.save(questions)
     kinds = Counter(q.kind for q in questions)

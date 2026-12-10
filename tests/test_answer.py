@@ -18,7 +18,7 @@ from fundrag.rag.answer import SYSTEM_PROMPT, ask, format_passages, save_answer
 def make_chunk(isin: str, key: str, text: str, page: int = 2) -> Chunk:
     return Chunk(
         chunk_id=f"{isin}:{key}:0", doc_id=isin, doc_type="priips_kid", issuer="Test",
-        isin=isin, fund_name=f"Fund {isin[-2:]}", doc_date=None, section_key=key,
+        isins=[isin], fund_name=f"Fund {isin[-2:]}", doc_date=None, section_key=key,
         section_path=["Risks", key], page_start=page, page_end=page, piece=0,
         header="", text=text,
     )  # fmt: skip

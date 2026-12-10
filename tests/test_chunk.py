@@ -73,6 +73,7 @@ def test_chunks_carry_fund_and_section_in_their_header():
     assert costs.chunk_id == "abc123:costs_over_time:0"
     assert costs.section_path == ["What are the costs?", "Costs over time"]
     assert (costs.doc_type, costs.issuer) == ("priips_kid", "iShares")
+    assert (costs.isins, costs.scope) == (["IE00B4L5Y983"], "share_class")
     assert costs.header == (
         "Fund: iShares Core MSCI World UCITS ETF, USD Accu (ISIN IE00B4L5Y983)\n"
         "Section: What are the costs? > Costs over time (KID p. 3)"

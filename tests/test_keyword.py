@@ -12,7 +12,7 @@ from fundrag.index.keyword import KeywordIndex, tokenize
 def make_chunk(n: int, text: str, isin: str = "IE0000000001", key: str = "costs") -> Chunk:
     return Chunk(
         chunk_id=f"doc{n}:{key}:0", doc_id=f"doc{n}", doc_type="priips_kid", issuer="Test",
-        isin=isin, fund_name=f"Fund {n}", doc_date=None, section_key=key,
+        isins=[isin], fund_name=f"Fund {n}", doc_date=None, section_key=key,
         section_path=[key], page_start=1, page_end=1, piece=0,
         header=f"Fund: Fund {n} (ISIN {isin})", text=text,
     )  # fmt: skip
@@ -74,7 +74,7 @@ def test_filters_restrict_before_ranking():
     ]
     index = KeywordIndex(chunks)
     only_fund_1 = index.search("ongoing costs", filters=Filters(isins=["IE0000000001"]))
-    assert {h.chunk.isin for h in only_fund_1} == {"IE0000000001"}
+    assert {i for h in only_fund_1 for i in h.chunk.isins} == {"IE0000000001"}
     only_costs = index.search(
         "ongoing costs", filters=Filters(isins=["IE0000000001"], section_keys=["costs"])
     )
@@ -95,7 +95,7 @@ REAL = chunks_path().exists()
 def test_real_isin_question_finds_that_funds_costs():
     index = KeywordIndex(load_chunks())
     top = index.search("IE00B4L5Y983 transaction costs", k=1)[0].chunk
-    assert (top.isin, top.section_key) == ("IE00B4L5Y983", "composition_of_costs")
+    assert (top.isins, top.section_key) == (["IE00B4L5Y983"], "composition_of_costs")
 
 
 @pytest.mark.skipif(not REAL, reason="run `fundrag chunk` first")

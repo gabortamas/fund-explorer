@@ -102,7 +102,7 @@ def test_save_and_load(tmp_path):
 def chunk(isin: str, key: str, text: str) -> Chunk:
     return Chunk(
         chunk_id=f"{isin}:{key}:0", doc_id=isin, doc_type="priips_kid", issuer="T",
-        isin=isin, fund_name=isin, doc_date=None, section_key=key, section_path=[key],
+        isins=[isin], fund_name=isin, doc_date=None, section_key=key, section_path=[key],
         page_start=1, page_end=1, piece=0, header="", text=text,
     )  # fmt: skip
 
@@ -223,5 +223,5 @@ def test_real_fields_give_218_questions():
         pytest.skip("run `fundrag chunk` first")
     names: dict[str, str] = {}
     for c in load_chunks():
-        names.setdefault(c.isin, c.fund_name)
+        names.setdefault(c.isins[0], c.fund_name)
     assert len(bq.generate(bq.load_fields(), names)) == 218

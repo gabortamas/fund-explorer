@@ -48,7 +48,7 @@ class FakeEmbedder:
 def make_chunk(n: int, text: str, isin: str = "IE0000000001", key: str = "sec") -> Chunk:
     return Chunk(
         chunk_id=f"doc{n}:{key}:0", doc_id=f"doc{n}", doc_type="priips_kid", issuer="Test",
-        isin=isin, fund_name="", doc_date=None, section_key=key, section_path=[key],
+        isins=[isin], fund_name="", doc_date=None, section_key=key, section_path=[key],
         page_start=1, page_end=1, piece=0, header="", text=text,
     )  # fmt: skip
 
@@ -90,7 +90,7 @@ def test_meaning_scores_are_cosines_best_first():
 def test_meaning_search_respects_filters():
     index = SemanticIndex.build(CHUNKS, FakeEmbedder())
     hits = index.search("volatile emerging", k=5, filters=Filters(isins=["IE0000000001"]))
-    assert {h.chunk.isin for h in hits} == {"IE0000000001"}
+    assert {i for h in hits for i in h.chunk.isins} == {"IE0000000001"}
     assert len(hits) == 2  # never more than the filter allows
     assert index.search("x", filters=Filters(isins=["NOPE"])) == []
 

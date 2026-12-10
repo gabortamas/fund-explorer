@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 5 Dec 2026, evening)
+## Current state and next steps (as of 5 Dec 2026, late evening)
 
 **Where things stand**
 
@@ -49,7 +49,13 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   The `Dockerfile` stays, because most hosting services can run a website straight
   from one; Compose with Postgres, Airflow and Kubernetes are not planned for now.
   Without `FUNDRAG_DATABASE_URL` everything works without Docker.
-- **Tests:** 185 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Fund hierarchy (5 Dec, from the review):** `data/universe/funds.csv` (built by
+  `fundrag funds` from the KIDs) records issuer > umbrella > fund > share class: the 24
+  share classes are 24 separate funds in 7 umbrellas. Chunks now carry the *list* of
+  share classes they apply to and the level they belong to (`isins`, `scope`), and the
+  fund filter matches any overlap, so a prospectus chunk that applies to a whole
+  umbrella will be found for each of its funds. See "Funds: umbrella, fund, share class".
+- **Tests:** 192 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -64,7 +70,7 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   share by default.
 - Several parts still follow iShares wording or websites: the agent's system prompt,
   the list of issuer websites in `collect/verify.py`, the regex field extractor and the
-  chunker's fund-name pattern. Next step 5 makes them issuer-agnostic.
+  chunker's fund-name pattern. Next step 6 makes them issuer-agnostic.
 - The answer key (`data/gold/`) was drafted by Claude and never checked against the PDFs
   by a person. The extracted fields match it 100%, and the step-5 test questions take
   their correct answers from those fields, so an error in the answer key would pass
@@ -73,33 +79,32 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **Decide on the review's findings** (proposed before the agent): a fund list with
-   umbrella, fund and share class, and chunks that name every fund they apply to
-   (needed for prospectuses); test questions the extracted fields cannot answer,
-   vaguer fund names, advice-seeking questions, and "wrong value" counted apart from
-   "declined"; two baselines without an agent (fund name matched by plain code, then
-   search inside the fund; the whole KID as context); agent tools that read a KID
-   section or the fields (with document and page) instead of searching inside a
-   3-page KID.
-2. **The agent (step 6, moved forward).** The baseline shows search, not Claude, is the
-   bottleneck: the question names a fund, search returns that fund's generic chunks,
-   not the section with the answer, and for comparisons two funds' chunks crowd each
-   other out. The fix is to find the fund first and search inside it, once per fund:
-   Claude with tools to look up a fund by name, search one fund's KID, and read the
-   extracted fields. Scored on the same questions against the baseline. Tuning
-   experiments (smaller pieces, no header in the vectors, better word folding, Haiku)
-   can be scored the same way later.
-3. **Past performance documents** (and previous performance scenarios), the first
+1. **Prove the hierarchy with one prospectus, added by hand.** iShares III plc (7 of the
+   24 funds) is the best test. Needed: the manifest records a document's scope (umbrella,
+   fund or share class) instead of one ISIN; a parser that follows the prospectus's own
+   structure (contents, numbered headings, deeper than two levels); a chunker that marks
+   each chunk with the funds it applies to (general parts: all 7; a fund's section: that
+   fund). Added with an explicit command, not by teaching the collector agent.
+2. **An honest test set, and two baselines without an agent** (review finding 3).
+   Questions the fields cannot answer (derivatives, securities lending, hedging; from
+   the prospectus), vaguer and ambiguous fund names ("the S&P 500 ETF", EM Acc or Dist),
+   advice-seeking questions; "wrong value" counted apart from "declined"; comparisons
+   checked for the right verdict; citations checked to contain the value; a paired test
+   (McNemar) for differences. Baselines: fund name matched by plain code, then search
+   inside the fund without the name words (99% on single-fund questions in the review's
+   measurement); and the whole KID as context.
+3. **The agent (step 6)**, measured against those baselines: one tool loop shared with
+   the collector agent (budget, run record, fake-client tests), with four tools: find
+   funds by text (all candidate share classes, so ambiguity shows), get fields with
+   document and page (review finding 2: fields with their source), read a section, and
+   search (for long documents). Tuned on the prospectus, not on KIDs.
+4. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
    collector and the manifest more than one document type, with little risk.
-4. **Prospectuses for the 7 umbrellas** of the 24 funds (iShares III plc: 7 funds,
-   iShares plc: 5, iShares II, IV and VII: 3 each, iShares V: 2, iShares VI: 1). Few
-   documents, but hundreds of pages each. New: documents-to-funds becomes many-to-many
-   (one prospectus covers every sub-fund of its umbrella), a parser that follows the
-   document's own structure (contents, numbered headings), and filtering by fund and
-   document in search. This is where RAG and the agent have real work to do.
-5. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
+5. **The other 6 prospectuses** (iShares plc: 5 funds, iShares II, IV and VII: 3 each,
+   iShares V: 2, iShares VI: 1), once the first one works.
+6. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
    three are about variety between issuers. Factsheets also come out monthly, so they
    need a refresh and a history of values (the first real job for a scheduler).
    Every component stays issuer-agnostic: one
@@ -120,12 +125,12 @@ compare and understand funds, with every fact traceable to its KID (see "Product
      guard either one.
    - **Chunker:** take the fund name from the universe CSV or the extracted fields, not
      from the iShares phrase `(the "Fund")`.
-6. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
+7. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
    check (the agent accepts the first valid KID it finds, not necessarily the newest);
    a cheap rule before the agent once the corpus covers hundreds of funds.
-7. **The web product** (see "Product"), once step 4 answers questions: the screener
+8. **The web product** (see "Product"), once step 4 answers questions: the screener
    fields in the REST API, then a web front end that calls the API.
-8. **Infrastructure, only if the product needs it:** a hosting service that runs the
+9. **Infrastructure, only if the product needs it:** a hosting service that runs the
    `Dockerfile`; MinIO, Airflow and Kubernetes are parked.
 
 ## Product (target)
@@ -154,6 +159,42 @@ Practical points for thousands of users: logins and a limit on Claude calls per 
 (every answer costs money), caching of common answers, and links to the issuer's own KID
 files instead of hosted copies (the KIDs are the issuers' copyright).
 
+## Funds: umbrella, fund, share class
+
+```bash
+fundrag funds        # rebuild data/universe/funds.csv from the KIDs and print the tree
+```
+
+What an investor buys is a **share class** (one ISIN). Share classes of the same
+portfolio form a **fund**; Irish funds are sub-funds of an **umbrella** company; the
+umbrella belongs to an **issuer**. Documents attach at different levels:
+
+```
+issuer        iShares (BlackRock)
+umbrella      iShares III plc            <- prospectus, general parts (all its funds)
+fund          Core MSCI World            <- prospectus, the section on this fund
+share class   IE00B4L5Y983, USD Accu     <- KID, past performance, factsheet
+```
+
+So "which funds does this text apply to?" belongs to each chunk, not to the document.
+`funds.py` reads the table from the KIDs: fund and share class from "Product" ("...
+(the "Fund"), USD Accu (the "Share Class")"), the umbrella from "What is this
+product?" ("Type: The Fund is a sub-fund of iShares III plc"). Any level can then be
+turned into the list of ISINs it covers.
+
+Every chunk carries that list (`isins`) and its level (`scope`): a KID chunk applies to
+its one share class; a prospectus chunk on general rules will apply to every share class
+in the umbrella. A fund filter matches a chunk if the two lists overlap. Without this, a
+search filtered to one fund could return another fund's policy from the same
+prospectus, and Claude would have no way to notice: the first failure that would give
+confidently wrong answers instead of honest declines.
+
+The current corpus: 24 share classes, each its own fund, in 7 umbrellas (iShares III
+plc 7, iShares plc 5, iShares II, IV and VII 3 each, iShares V 2, iShares VI 1).
+Lookalikes are separate funds: "iShares MSCI World" (USD Dist, iShares plc) and
+"iShares Core MSCI World" (USD Accu, iShares III plc) track the same index with
+different costs and prospectuses.
+
 ## Data sources: now and later
 
 The pipeline specialises by **document type** (whose structure the law often sets), not
@@ -163,10 +204,10 @@ the same chunking and search as before. The manifest's `doc_type` already record
 | Source | What it adds beyond the KID | Use in the product | When |
 |---|---|---|---|
 | PRIIPs KID | risk class, holding period, scenarios, costs | everything so far | now |
-| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 3 |
-| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | next step 4 |
-| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 5 |
-| Holdings files (ETFs, often daily CSV) | every security and its weight | overlap between funds; graph layer | later |
+| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 4 |
+| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | next steps 1 and 5 |
+| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 6 |
+| Holdings files (ETFs, often daily CSV) | every security and its weight | overlap between funds (a calculation on the holdings tables) | later |
 | SFDR annexes (Article 8/9 templates) | Article 6/8/9 class, sustainability characteristics | ESG filter and questions | later |
 | EMT / EET data templates (FinDatEx) | costs and the issuer's own **target market**; ESG data, machine-readable | "my situation" screen, without advice | later |
 | Annual and semi-annual reports | costs actually paid, turnover, securities-lending income | deeper questions, checks | later |
@@ -179,12 +220,15 @@ works as planned, the collector agent could largely become a download.
 ## Architecture (target)
 
 - **Ingestion (offline):** collect → parse → extract structured KID fields → chunk → index
-  (hybrid vector + BM25) → small knowledge graph (fund, share class, index, issuer).
-- **Online (LangGraph):** router → profiler / research agent (agentic retrieval with
-  query rewriting) / guardrail → writer (with a calculator tool) → verifier
-  (deterministic number check + LLM citation check) → answer.
+  (hybrid vector + BM25), plus the fund hierarchy table (issuer, umbrella, fund, share
+  class). The planned knowledge graph was replaced by that table after the review (5
+  Dec): with a few dozen funds a table holds the same links with less machinery.
+- **Online:** start with one tool loop (Claude with tools: find funds, get fields, read a
+  section, search) plus a number check in plain code. The original plan (LangGraph with
+  router, profiler, research agent, guardrail, writer, verifier) is six roles; following
+  the review, a role is added only when a test shows the single loop failing.
 - **Evaluation:** extraction accuracy, retrieval recall@k, answer accuracy, faithfulness,
-  guardrail handling, and an ablation ladder: naive → hybrid → agentic → agentic + graph.
+  guardrail handling, and an ablation ladder: naive → hybrid → fund matched by code → whole KID → agentic.
 
 ## Build steps
 
@@ -194,10 +238,10 @@ works as planned, the collector agent could largely become a download.
 | 2 | KID parsing into prescribed sections | done |
 | 3 | Structured KID field extraction + validation | rules extractor done; Claude extractor later |
 | 4 | Chunking and hybrid index; naive RAG baseline | done |
-| 5 | Golden question set and evaluation harness | built (generated questions); to run |
+| 5 | Golden question set and evaluation harness | baseline measured; harder questions next |
 | 6 | Agentic retrieval loop | |
 | 7 | Profiler, screener, writer, verifier | |
-| 8 | Graph layer | |
+| 8 | Graph layer | replaced by the fund hierarchy table (`funds.py`) |
 | 9 | UI, tracing, write-up | |
 | 10 | Collector agent: ISIN in, verified KID out (evaluated against the hand-collected links) | done (moved forward) |
 

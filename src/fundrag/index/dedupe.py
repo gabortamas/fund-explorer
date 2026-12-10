@@ -36,7 +36,7 @@ class Passage(BaseModel):
 
     @property
     def isins(self) -> list[str]:
-        return list(dict.fromkeys(c.isin for c in self.chunks))
+        return list(dict.fromkeys(i for c in self.chunks for i in c.isins))
 
     @property
     def source(self) -> str:

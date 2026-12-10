@@ -40,10 +40,11 @@ from pydantic import BaseModel
 
 from fundrag import config
 from fundrag.collect import manifest
+from fundrag.funds import Level
 from fundrag.parse import pipeline
 from fundrag.parse.pipeline import ParsedDocument
 
-CHUNKER_VERSION = "kid-chunks-2"
+CHUNKER_VERSION = "kid-chunks-3"
 MAX_CHARS = 1800  # longest chunk text (header not counted); about 400 words. Just above the
 # performance-scenarios section (up to 1,756 characters), so that table is never cut in two
 SKIP_KEYS = {"preamble"}  # just the words "Key Information Document"
@@ -60,14 +61,20 @@ class Chunk(BaseModel):
     The fields are deliberately general, not KID-specific: past-performance documents,
     prospectuses and factsheets will produce the same kind of record (see README, "Data
     sources"). Only the chunker that cuts them will differ.
+
+    Which funds a chunk is about is recorded per chunk, as a list of share classes
+    (ISINs), with the level of the fund hierarchy it belongs to (funds.py). A KID chunk
+    is about one share class. A prospectus chunk on general rules will be about every
+    share class in the umbrella, one on a single fund about that fund's share classes.
     """
 
     chunk_id: str  # "<doc_id>:<section key>:<piece number>", e.g. "acd9a5e2e1eda57d:costs:0"
     doc_id: str  # which document version (see the manifest)
     doc_type: str  # "priips_kid" today; later e.g. "prospectus", "factsheet"
     issuer: str  # e.g. "iShares"
-    isin: str  # the fund the document is about (a prospectus will later cover several)
-    fund_name: str  # e.g. "iShares Core MSCI World UCITS ETF, USD Accu"
+    isins: list[str]  # the share classes this text applies to (one for a KID)
+    scope: Level = "share_class"  # the level it is attached to: share_class, fund, umbrella
+    fund_name: str  # who it is about, for people: "iShares Core MSCI World UCITS ETF, USD Accu"
     doc_date: date | None
     section_key: str  # e.g. "costs_over_time"
     # Headings from the top down, e.g. ["What are the costs?", "Costs over time"]
@@ -93,7 +100,9 @@ class Chunk(BaseModel):
         pages = f"p. {self.page_start}" if self.page_start == self.page_end else (
             f"pp. {self.page_start}-{self.page_end}"
         )
-        return f"KID {self.isin} ({self.doc_date or 'undated'}), {pages}"
+        kind = {"priips_kid": "KID"}.get(self.doc_type, self.doc_type)
+        about = self.isins[0] if self.scope == "share_class" else self.fund_name
+        return f"{kind} {about} ({self.doc_date or 'undated'}), {pages}"
 
 
 def fund_name(doc: ParsedDocument) -> str:
@@ -161,7 +170,8 @@ def chunk_document(doc: ParsedDocument, max_chars: int = MAX_CHARS) -> list[Chun
                 doc_id=doc.doc_id,
                 doc_type=doc.doc_type,
                 issuer=doc.issuer,
-                isin=doc.isin,
+                isins=[doc.isin],
+                scope="share_class",
                 fund_name=name,
                 doc_date=doc.doc_date,
                 section_key=s.key,

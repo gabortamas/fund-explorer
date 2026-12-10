@@ -92,7 +92,7 @@ def format_passages(passages: list[Passage]) -> str:
     """The passages as Claude sees them: numbered, with their source and funds."""
     blocks = []
     for p in passages:
-        funds = "; ".join(f"{c.fund_name} ({c.isin})" for c in p.chunks)
+        funds = "; ".join(f"{c.fund_name} ({', '.join(c.isins)})" for c in p.chunks)
         blocks.append(
             f'<passage n="{p.n}">\n'
             f"Section: {p.section_title}\n"

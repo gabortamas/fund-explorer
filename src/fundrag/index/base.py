@@ -31,13 +31,13 @@ class Filters(BaseModel):
     it, or the agent worked it out), filtering by ISIN removes that problem entirely.
     """
 
-    isins: list[str] | None = None  # only these funds
+    isins: list[str] | None = None  # only text that applies to at least one of these
     section_keys: list[str] | None = None  # only these sections, e.g. ["composition_of_costs"]
     doc_types: list[str] | None = None  # only these document types
 
     def allows(self, chunk: Chunk) -> bool:
         return (
-            (not self.isins or chunk.isin in self.isins)
+            (not self.isins or not set(chunk.isins).isdisjoint(self.isins))
             and (not self.section_keys or chunk.section_key in self.section_keys)
             and (not self.doc_types or chunk.doc_type in self.doc_types)
         )

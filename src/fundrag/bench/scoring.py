@@ -69,7 +69,7 @@ def mentions(answer: str, expected: Expected) -> bool:
 
 
 def _matches(chunk: Chunk, isin: str, section: str) -> bool:
-    return (isin == "*" or chunk.isin == isin) and chunk.section_key == section
+    return (isin == "*" or isin in chunk.isins) and chunk.section_key == section
 
 
 def found_at(passages: list[Passage], gold: list[list[tuple[str, str]]]) -> int | None:
