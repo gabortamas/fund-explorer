@@ -75,6 +75,7 @@ class Chunk(BaseModel):
     isins: list[str]  # the share classes this text applies to (one for a KID)
     scope: Level = "share_class"  # the level it is attached to: share_class, fund, umbrella
     fund_name: str  # who it is about, for people: "iShares Core MSCI World UCITS ETF, USD Accu"
+    doc_title: str | None = None  # how to cite the document, e.g. "iShares III plc prospectus"
     doc_date: date | None
     section_key: str  # e.g. "costs_over_time"
     # Headings from the top down, e.g. ["What are the costs?", "Costs over time"]
@@ -100,6 +101,8 @@ class Chunk(BaseModel):
         pages = f"p. {self.page_start}" if self.page_start == self.page_end else (
             f"pp. {self.page_start}-{self.page_end}"
         )
+        if self.doc_title:
+            return f"{self.doc_title} ({self.doc_date or 'undated'}), {pages}"
         kind = {"priips_kid": "KID"}.get(self.doc_type, self.doc_type)
         about = self.isins[0] if self.scope == "share_class" else self.fund_name
         return f"{kind} {about} ({self.doc_date or 'undated'}), {pages}"
@@ -190,11 +193,16 @@ def chunk_document(doc: ParsedDocument, max_chars: int = MAX_CHARS) -> list[Chun
 
 
 def chunks_path(out_dir: Path | None = None) -> Path:
-    return (out_dir or config.PROCESSED_DIR / "chunks") / "kid_chunks.jsonl"
+    """All chunks of all document types (KIDs and prospectuses) in one file."""
+    return (out_dir or config.PROCESSED_DIR / "chunks") / "chunks.jsonl"
 
 
 def chunk_all(out_dir: Path | None = None, kid_dir: Path | None = None) -> tuple[Path, list[Chunk]]:
-    """Chunk the latest parsed KID of every ISIN and write them all to one JSONL file."""
+    """Chunk the latest parsed KID of every ISIN and the latest prospectus of every
+    umbrella, and write them all to one JSONL file."""
+    from fundrag import documents, funds
+    from fundrag.index.chunk_prospectus import chunk_prospectus
+
     chunks: list[Chunk] = []
     for _isin, record in sorted(manifest.latest_by_isin(manifest.load()).items()):
         try:
@@ -202,6 +210,11 @@ def chunk_all(out_dir: Path | None = None, kid_dir: Path | None = None) -> tuple
         except FileNotFoundError:
             continue  # not parsed yet
         chunks.extend(chunk_document(doc))
+    prospectuses = documents.latest_prospectuses()
+    if prospectuses:
+        table = funds.Funds.load()  # which of your funds each prospectus covers
+        for prospectus in prospectuses:
+            chunks.extend(chunk_prospectus(prospectus, table))
     path = chunks_path(out_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:

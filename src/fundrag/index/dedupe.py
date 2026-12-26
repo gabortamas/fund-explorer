@@ -40,13 +40,14 @@ class Passage(BaseModel):
 
     @property
     def source(self) -> str:
-        """A short reference: one KID, or 'identical in N KIDs'."""
+        """A short reference: one document, or 'identical in N KIDs'."""
         first = self.chunks[0]
-        if len(self.isins) == 1:
+        if len(self.chunks) == 1:  # one document (a prospectus chunk may cover many funds)
             return f"{first.fund_name}: {first.citation}"
         pages = sorted({c.page_start for c in self.chunks})
         page = f"p. {pages[0]}" if len(pages) == 1 else "pp. " + ", ".join(map(str, pages))
-        return f"identical text in the KIDs of {len(self.isins)} funds, {page}"
+        kind = {"priips_kid": "KIDs"}.get(first.doc_type, f"{first.doc_type}s")
+        return f"identical text in the {kind} of {len(self.isins)} funds, {page}"
 
 
 def _key(chunk: Chunk) -> str:

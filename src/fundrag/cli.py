@@ -281,7 +281,7 @@ def funds() -> None:
 
 @app.command()
 def chunk() -> None:
-    """Cut every parsed KID into chunks for search (data/processed/chunks/)."""
+    """Cut every parsed KID and prospectus into chunks for search (data/processed/chunks/)."""
     from collections import Counter
 
     from fundrag.index.chunk import chunk_all
@@ -290,15 +290,69 @@ def chunk() -> None:
     if not chunks:
         typer.echo("No parsed KIDs. Run `fundrag parse` first.")
         return
-    n_docs = len({c.doc_id for c in chunks})
+    typer.echo(f"{len(chunks)} chunks -> {path}")
+    by_type = Counter((c.doc_type, c.doc_id) for c in chunks)
+    for doc_type in sorted({t for t, _ in by_type}):
+        docs = [d for t, d in by_type if t == doc_type]
+        n = sum(by_type[(doc_type, d)] for d in docs)
+        scopes = Counter(c.scope for c in chunks if c.doc_type == doc_type)
+        typer.echo(f"  {doc_type}: {n} chunks from {len(docs)} documents "
+                   f"({', '.join(f'{k} {v}' for k, v in scopes.items())})")  # fmt: skip
     lengths = sorted(len(c.text) for c in chunks)
-    typer.echo(f"{len(chunks)} chunks from {n_docs} KIDs -> {path}")
     typer.echo(f"Text length: shortest {lengths[0]}, median {lengths[len(lengths) // 2]}, "
                f"longest {lengths[-1]} characters")  # fmt: skip
-    split = Counter(c.section_key for c in chunks if c.piece > 0)
-    if split:
-        typer.echo("Sections cut into several parts: "
-                   + ", ".join(f"{k} ({n} extra parts)" for k, n in split.items()))  # fmt: skip
+
+
+ProspectusPdfArg = typer.Argument(..., help="The prospectus PDF, e.g. data/inbox/....pdf")
+
+
+@app.command("add-prospectus")
+def add_prospectus(
+    pdf: Path = ProspectusPdfArg,
+    umbrella: str = typer.Option(..., "--umbrella", help='As in funds.csv: "iShares III plc"'),
+    issuer: str = typer.Option("iShares", "--issuer"),
+    source: str = typer.Option("added by hand", "--source", help="Where it came from (URL)"),
+) -> None:
+    """Add an umbrella prospectus by hand: copy, register, parse (about a minute)."""
+    from fundrag import documents
+    from fundrag import funds as fund_table
+    from fundrag.parse.kid import extract_pages
+    from fundrag.parse.prospectus import document_date, parse_pages
+
+    if not pdf.exists():
+        typer.echo(f"No such file: {pdf}")
+        raise typer.Exit(1)
+    if not fund_table.funds_path().exists():
+        typer.echo("No fund table yet. Run `fundrag funds` first.")
+        raise typer.Exit(1)
+    table = fund_table.Funds.load()
+    ours = sorted({r.fund for r in table.rows if r.umbrella == umbrella})
+    if not ours:
+        known = sorted({r.umbrella for r in table.rows})
+        typer.echo(f"None of your funds is in {umbrella!r}. Umbrellas in funds.csv: "
+                   + ", ".join(known))  # fmt: skip
+        raise typer.Exit(1)
+
+    typer.echo(f"Reading {pdf.name} (a long PDF takes about a minute)...")
+    pages = extract_pages(pdf)
+    record, new = documents.add(
+        pdf, doc_type="prospectus", issuer=issuer, scope_level="umbrella", scope_name=umbrella,
+        doc_date=document_date(pages), source=source,
+    )  # fmt: skip
+    typer.echo(("Registered" if new else "Already registered") + f" as {record.doc_id} -> "
+               f"data/{record.path}")  # fmt: skip
+    doc = parse_pages(pages, doc_id=record.doc_id, issuer=issuer, umbrella=umbrella,
+                      source=source, raw_path=record.path)  # fmt: skip
+    path = documents.save_parsed(doc)
+    described = set(doc.funds_described())
+    typer.echo(f"{doc.n_pages} pages, dated {doc.doc_date}, {len(doc.sections)} sections, "
+               f"{len(described)} fund descriptions -> {path.with_suffix('')}.json/.md")  # fmt: skip
+    typer.echo(f"Your funds in {umbrella}:")
+    for fund in ours:
+        typer.echo(f"  {'found  ' if fund in described else 'MISSING'} {fund}")
+    for problem in doc.problems:
+        typer.echo(f"  Problem: {problem}")
+    typer.echo("Next: `fundrag chunk`, then `fundrag embed`.")
 
 
 @app.command()
@@ -371,7 +425,8 @@ def search(
         where = ""
         if h.ranks:
             where = "  [" + ", ".join(f"{m} #{r}" for m, r in h.ranks.items()) + "]"
-        typer.echo(f"{h.rank}. score {h.score:.4g}{where}  {', '.join(c.isins)}  {c.section_title}  "
+        who = c.isins[0] if c.scope == "share_class" else f"{c.doc_type}: {c.fund_name}"
+        typer.echo(f"{h.rank}. score {h.score:.4g}{where}  {who}  {c.section_title}  "
                    f"({c.citation})")  # fmt: skip
         typer.echo(f"   {c.fund_name}")
         typer.echo(f"   {snippet}...")

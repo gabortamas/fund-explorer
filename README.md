@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 5 Dec 2026, late evening)
+## Current state and next steps (as of 26 Dec 2026)
 
 **Where things stand**
 
@@ -55,7 +55,21 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   share classes they apply to and the level they belong to (`isins`, `scope`), and the
   fund filter matches any overlap, so a prospectus chunk that applies to a whole
   umbrella will be found for each of its funds. See "Funds: umbrella, fund, share class".
-- **Tests:** 192 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **First prospectus (10 Dec):** the iShares III plc prospectus (702 pages, dated 30 Nov
+  2026), added by hand with `fundrag add-prospectus`. Parsed along its own table of
+  contents (33 of 34 headings found; one sub-heading is printed differently and merged
+  into the section before it); "FUND DESCRIPTIONS" split per fund (85 funds, all 7 of
+  yours found), the sustainability annexes per fund. 675 chunks: 661 apply to all 7 of
+  your funds in the umbrella, 14 are your 7 funds' own descriptions; the other 78
+  funds' descriptions are skipped. Searching with a fund filter returns that fund's KID,
+  its own description and the umbrella-wide sections, and never another fund's
+  description. See "Prospectuses".
+- **Second review (26 Dec, by Claude Opus 5.6, no code changed):** see "Review of
+  26 Dec". In short: adding the prospectus made KID questions harder to answer
+  (keyword search, single-fund questions: 65% -> 57%); three of the 40 baseline answers
+  were cut off at the length limit and still scored as correct; moving to a newer
+  Claude model before fixing search would not repair the failures measured so far.
+- **Tests:** 203 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -71,6 +85,15 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 - Several parts still follow iShares wording or websites: the agent's system prompt,
   the list of issuer websites in `collect/verify.py`, the regex field extractor and the
   chunker's fund-name pattern. Next step 6 makes them issuer-agnostic.
+- Prospectus: the umbrella-wide sections contain tables with one row per fund (e.g.
+  "FUND EXPENSES": the TER of each fund). The text extraction puts each fee line above
+  the fund name it belongs to, so a chunk can show "0.20%" between two funds' names.
+  The answer step is told to use a value only when it is clearly tied to the fund asked
+  about, but this is the likeliest source of confidently wrong answers so far, and
+  needs its own test questions.
+- Two document registers: KIDs in the manifest (one ISIN each), the prospectus in
+  `data/documents.jsonl` (with a scope: umbrella "iShares III plc"). To be merged when
+  the next document type arrives, giving the manifest the same scope field.
 - The answer key (`data/gold/`) was drafted by Claude and never checked against the PDFs
   by a person. The extracted fields match it 100%, and the step-5 test questions take
   their correct answers from those fields, so an error in the answer key would pass
@@ -79,20 +102,22 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **Prove the hierarchy with one prospectus, added by hand.** iShares III plc (7 of the
-   24 funds) is the best test. Needed: the manifest records a document's scope (umbrella,
-   fund or share class) instead of one ISIN; a parser that follows the prospectus's own
-   structure (contents, numbered headings, deeper than two levels); a chunker that marks
-   each chunk with the funds it applies to (general parts: all 7; a fund's section: that
-   fund). Added with an explicit command, not by teaching the collector agent.
-2. **An honest test set, and two baselines without an agent** (review finding 3).
-   Questions the fields cannot answer (derivatives, securities lending, hedging; from
-   the prospectus), vaguer and ambiguous fund names ("the S&P 500 ETF", EM Acc or Dist),
-   advice-seeking questions; "wrong value" counted apart from "declined"; comparisons
-   checked for the right verdict; citations checked to contain the value; a paired test
-   (McNemar) for differences. Baselines: fund name matched by plain code, then search
-   inside the fund without the name words (99% on single-fund questions in the review's
-   measurement); and the whole KID as context.
+1. **Repair search and scoring** (from the review of 26 Dec):
+   - match the fund name in plain code, filter by it, and search with the remaining
+     words, once per fund for comparisons;
+   - search KIDs and prospectuses separately and give Claude some of each, so that the
+     long prospectus cannot crowd out the short KID;
+   - fold "riskier"/"risky" to "risk" in keyword search;
+   - raise the answer length limit, and mark an answer that hits it as cut off, not
+     as correct;
+   - read the prospectus fee table as a table, so each fee stays with its fund.
+2. **An honest test set** (first review, finding 3): questions the fields cannot answer
+   (derivatives, securities lending, hedging; from the prospectus), vaguer and ambiguous
+   fund names ("the S&P 500 ETF", EM Acc or Dist), advice-seeking questions; "wrong
+   value" counted apart from "declined"; comparisons checked for the right verdict;
+   citations checked to contain the value; a paired test (McNemar) for differences; the
+   whole KID as context as a second baseline. Then compare the Claude models on it
+   (Sonnet 5.5, Sonnet 5.6, Opus 5.6).
 3. **The agent (step 6)**, measured against those baselines: one tool loop shared with
    the collector agent (budget, run record, fake-client tests), with four tools: find
    funds by text (all candidate share classes, so ambiguity shows), get fields with
@@ -195,6 +220,45 @@ Lookalikes are separate funds: "iShares MSCI World" (USD Dist, iShares plc) and
 "iShares Core MSCI World" (USD Accu, iShares III plc) track the same index with
 different costs and prospectuses.
 
+## Prospectuses
+
+```bash
+fundrag add-prospectus data/inbox/ishares-iii-plc-prospectus-en.pdf --umbrella "iShares III plc" --source "https://www.ishares.com/gls-download/literature/prospectus/ishares-iii-plc-prospectus-en.pdf"
+fundrag chunk        # KIDs and prospectuses together
+fundrag embed        # vectors for the new chunks too
+```
+
+`add-prospectus` copies the PDF into `data/raw/ishares/umbrella_ishares_iii_plc/`
+(identified, like the KIDs, by the file's SHA-256), registers it in
+`data/documents.jsonl` with its scope (umbrella "iShares III plc"), reads all pages
+(about a minute for 702 pages) and parses it into `data/processed/prospectus/<doc_id>.json`
+and a readable `.md`. It lists which of your funds in that umbrella have a description,
+and any problems.
+
+**Parsing** (`parse/prospectus.py`) follows the document's own structure: the table of
+contents gives the top-level sections and their pages ("RISK FACTORS ...... 160"); each
+title is found as a heading line on or just after its page. "FUND DESCRIPTIONS" is split
+at fund names followed by "Investment Objective", SCHEDULE VIII (the sustainability
+annexes) at "Product name:". Every line keeps its page, for citations. Not yet detected:
+the headed paragraphs inside long sections (e.g. 47 pages of "RISK FACTORS"), which are
+cut at sentence ends instead.
+
+**Chunking** (`index/chunk_prospectus.py`) marks every chunk with the funds it applies
+to, using the fund table: a fund's own description or annex applies to that fund's share
+classes (scope "fund"); everything else to every share class of the umbrella in the
+corpus (scope "umbrella"). Descriptions of funds outside the corpus are skipped. Each
+chunk's header says so:
+
+```
+Document: iShares III plc prospectus (2026-11-30)
+Applies to: every fund of iShares III plc (in this corpus: 7 funds)
+Section: RISK FACTORS (p. 169, part 47 of 221)
+```
+
+The answer step's rules now cover prospectuses too: an umbrella-wide passage may hold a
+line or table row about one particular fund; Claude may use it only if the passage
+clearly ties it to the fund asked about.
+
 ## Data sources: now and later
 
 The pipeline specialises by **document type** (whose structure the law often sets), not
@@ -205,7 +269,7 @@ the same chunking and search as before. The manifest's `doc_type` already record
 |---|---|---|---|
 | PRIIPs KID | risk class, holding period, scenarios, costs | everything so far | now |
 | Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 4 |
-| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | next steps 1 and 5 |
+| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | iShares III plc added 10 Dec; others: next step 5 |
 | Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 6 |
 | Holdings files (ETFs, often daily CSV) | every security and its weight | overlap between funds (a calculation on the holdings tables) | later |
 | SFDR annexes (Article 8/9 templates) | Article 6/8/9 class, sustainability characteristics | ESG filter and questions | later |
@@ -375,7 +439,7 @@ text the extractors use, and is being spot-checked by hand.
 ## Step 4: chunks, search index and a first RAG answer
 
 ```bash
-fundrag chunk      # every parsed KID -> data/processed/chunks/kid_chunks.jsonl
+fundrag chunk      # every parsed KID and prospectus -> data/processed/chunks/chunks.jsonl
 ```
 
 A chunk is the piece of text that search finds and Claude reads. The chunker
@@ -584,6 +648,35 @@ What it shows:
 - **What would fix it:** find the fund, then search inside it with the fund filter,
   once per fund. That is the agent's job (step 6), and these numbers are what it has
   to beat.
+
+## Review of 26 Dec (Claude Opus 5.6)
+
+Measured with keyword search on the 212 questions of step 5 that have something to find;
+share whose right KID section is among the 5 passages. A prototype, not yet in the code.
+
+| Keyword search | single (192) | of these, the 7 funds with a prospectus (56) | comparison (16) |
+|---|---|---|---|
+| KIDs only | 65% | 70% | 0% |
+| KIDs + prospectus (the code today) | 57% | 54% | 0% |
+| + fund matched by code, name words removed | 82% | 57% | 50% |
+| + KIDs and prospectus searched separately (best 3 + best 2) | 99% | 100% | 50% |
+| + "riskier"/"risky" folded to "risk" | 99% | 100% | 100% |
+
+- **The prospectus crowds out the KID.** It adds 661 chunks to each of its 7 funds,
+  which have about 17 KID chunks each. In 7 of the 24 misses among those funds another
+  passage did contain the value, so the loss is somewhat overstated, but not made up.
+- **Read the 99-100% with care.** These questions name every fund in full, the method
+  matches full names, and the "risk" rule was written after seeing which ones fail.
+  They show the known faults can be repaired, not how real questions would do.
+- **Cut-off answers.** 3 of the 40 answers of 5 Dec stopped at the limit of 1,024 tokens
+  in mid-sentence, all three of them among the 4 general questions. The scorer does not
+  look at that, and counted them as correct. The earlier note that the scoring was
+  sound was wrong on this point: general is 1 of 4 complete, not 4 of 4.
+- **Newer models.** The 14 failed answers were search misses, which no answering model
+  can repair. Sonnet 5.6 and Opus 5.6 also always think first, and thinking counts
+  towards the length limit, so with today's 1,024 more answers would be cut off. Raise
+  the limit first, then compare the models. The judge's limit of 5 tokens works with
+  Haiku 5.5, but would not with a 5.6 model.
 
 ## The REST API
 

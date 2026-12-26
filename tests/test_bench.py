@@ -223,5 +223,6 @@ def test_real_fields_give_218_questions():
         pytest.skip("run `fundrag chunk` first")
     names: dict[str, str] = {}
     for c in load_chunks():
-        names.setdefault(c.isins[0], c.fund_name)
+        if c.scope == "share_class":
+            names.setdefault(c.isins[0], c.fund_name)
     assert len(bq.generate(bq.load_fields(), names)) == 218

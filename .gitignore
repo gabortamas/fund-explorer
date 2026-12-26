@@ -9,6 +9,7 @@ __pycache__/
 data/raw/
 data/inbox/
 data/manifest.jsonl
+data/documents.jsonl
 data/processed/
 data/agent_runs/
 data/rag_runs/
