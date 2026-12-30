@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace as NS
 
+from fundrag.funds import Funds, ShareClass
 from fundrag.index.base import Filters, Hit
 from fundrag.index.chunk import Chunk
 from fundrag.index.dedupe import merge_duplicates
+from fundrag.index.fundmatch import FundMatcher
 from fundrag.rag.answer import SYSTEM_PROMPT, ask, format_passages, save_answer
 
 
@@ -49,15 +51,16 @@ class FixedRetriever:
 
 
 class FakeClaude:
-    def __init__(self, reply: str):
+    def __init__(self, reply: str, stop_reason: str = "end_turn"):
         self.reply = reply
+        self.stop_reason = stop_reason
         self.sent = None
         self.messages = self
 
     def create(self, **kwargs):
         self.sent = kwargs
         return NS(content=[NS(type="text", text=self.reply)],
-                  usage=NS(input_tokens=900, output_tokens=120), stop_reason="end_turn")  # fmt: skip
+                  usage=NS(input_tokens=900, output_tokens=120), stop_reason=self.stop_reason)  # fmt: skip
 
 
 # --- merging duplicates ----------------------------------------------------------------
@@ -134,6 +137,28 @@ def test_no_passages_means_no_claude_call():
     answer = ask("helicopter?", FixedRetriever([]), client=claude)
     assert claude.sent is None and answer.model is None
     assert "cannot answer" in answer.text
+
+
+def test_answer_that_hits_the_limit_is_marked(tmp_path):
+    claude = FakeClaude("Yes [1]. The rea", stop_reason="max_tokens")
+    answer = ask("q", FixedRetriever(CHUNKS), client=claude)
+    assert answer.cut_off
+    assert json.loads(save_answer(answer, tmp_path).read_text(encoding="utf-8"))["cut_off"]
+    assert not ask("q", FixedRetriever(CHUNKS), client=FakeClaude("Yes [1].")).cut_off
+
+
+def test_claude_is_told_when_a_name_fits_two_funds():
+    rows = [ShareClass(isin=f"IE000000000{n}", share_class=c, fund=f"{core}Big World UCITS ETF",
+                       umbrella="U", issuer="T", source_doc_id=str(n))
+            for n, core, c in ((1, "Core ", "Accu"), (2, "", "Dist"))]  # fmt: skip
+    claude = FakeClaude("Two funds fit [1].")
+    answer = ask("Can I lose money with Big World?", FixedRetriever(CHUNKS), client=claude,
+                 corpus=CHUNKS, matcher=FundMatcher(Funds(rows)))  # fmt: skip
+    user = claude.sent["messages"][0]["content"]
+    assert 'Note: "Big World" can mean 2 funds' in user
+    assert user.endswith("Question: Can I lose money with Big World?")  # as the person wrote it
+    assert answer.query == "Can I lose money with ?"
+    assert answer.passages[0].isins == ["IE0000000001", "IE0000000002"]
 
 
 def test_saved_record_has_question_passages_and_citations(tmp_path):

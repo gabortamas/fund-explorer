@@ -29,16 +29,22 @@ Every line keeps its page number, so every chunk can cite its pages.
 Known limits: subsections inside the other top-level sections (e.g. the many headed
 paragraphs in "RISK FACTORS") are not detected; those long sections are cut into pieces
 at sentence ends. Tables come out as lines of text, one row per line, as in the KIDs.
+
+One table is important enough to be read as a table: the fees in "FUND EXPENSES", one or
+more rows per fund. As plain text, a fee line can stand *above* the name of its fund, so
+Claude could quote another fund's fee. `read_fees` therefore uses the table's cells
+(pdfplumber finds them from the ruled lines on the page) and keeps each fee with its fund.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 from pydantic import BaseModel
 
-PARSER_VERSION = "prospectus-sections-1"
+PARSER_VERSION = "prospectus-sections-2"
 
 # "RISK FACTORS ........................ 160"
 _TOC_LINE = re.compile(r"^(?P<title>[A-Z][A-Z0-9 ,'’&()/\-]+?)\s*\.{3,}\s*(?P<page>\d{1,4})\s*$")
@@ -70,6 +76,15 @@ class ProspectusSection(BaseModel):
         return "\n".join(line.text for line in self.lines)
 
 
+class Fee(BaseModel):
+    """One row of the fee table in "FUND EXPENSES"."""
+
+    fund: str
+    share_classes: str  # e.g. "Unhedged Share Classes"
+    ter: str  # total expense ratio as printed: "0.20%" or "Up to 1.00%*"
+    page: int
+
+
 class ParsedProspectus(BaseModel):
     doc_id: str
     doc_type: str = "prospectus"
@@ -85,6 +100,7 @@ class ParsedProspectus(BaseModel):
     n_chars: int
     contents: list[tuple[str, int]]  # the table of contents as read: (title, page)
     sections: list[ProspectusSection]
+    fees: list[Fee] = []
     problems: list[str]
 
     def funds_described(self) -> list[str]:
@@ -193,11 +209,48 @@ def split_prospectus(
     return contents, sections, problems
 
 
+# --- the fee table ------------------------------------------------------------------------
+
+Table = list[list[str | None]]  # rows of cells; None = an empty (merged) cell
+
+
+def extract_tables(path: Path, first: int, last: int) -> list[tuple[int, Table]]:
+    """The ruled tables on pages first..last of a PDF: [(page, rows), ...]."""
+    import pdfplumber  # imported here: it is slow to load
+
+    with pdfplumber.open(path) as pdf:
+        return [(n, t) for n in range(first, min(last, len(pdf.pages)) + 1)
+                for t in pdf.pages[n - 1].extract_tables()]  # fmt: skip
+
+
+def read_fees(tables: list[tuple[int, Table]]) -> list[Fee]:
+    """The rows "fund | share classes | TER". The fund is printed once, for all its rows."""
+    fees = []
+    fund = None
+    for page, table in tables:
+        header = [" ".join((c or "").split()) for c in table[0]] if table else []
+        if len(header) != 3 or header[0] != "Fund" or header[2] != "TER":
+            continue  # some other table
+        for row in table[1:]:
+            name, classes, ter = (" ".join((c or "").split()) for c in row)
+            fund = name or fund  # empty: same fund as the row above, also across pages
+            if fund and "%" in ter:
+                fees.append(Fee(fund=fund, share_classes=classes, ter=ter, page=page))
+    return fees
+
+
 def parse_pages(
     pages: list[str], *, doc_id: str, issuer: str, umbrella: str, source: str,
-    raw_path: str, language: str = "en",
+    raw_path: str, language: str = "en", pdf: Path | None = None,
 ) -> ParsedProspectus:  # fmt: skip
+    """`pdf` is needed only for the fee table, whose cells the page texts have lost."""
     contents, sections, problems = split_prospectus(pages)
+    fees: list[Fee] = []
+    expenses = next((s for s in sections if s.key == "fund_expenses"), None)
+    if pdf and expenses:
+        fees = read_fees(extract_tables(pdf, expenses.page_start, expenses.page_end))
+    if pdf and not fees:
+        problems.append("no fee table found in FUND EXPENSES")
     n_chars = sum(len(p) for p in pages)
     if n_chars < 20_000:
         problems.append(f"very little text ({n_chars} characters); scanned or broken PDF?")
@@ -205,7 +258,7 @@ def parse_pages(
         doc_id=doc_id, issuer=issuer, umbrella=umbrella, language=language,
         doc_date=document_date(pages), source=source, raw_path=raw_path,
         parser_version=PARSER_VERSION, parsed_at=datetime.now(UTC), n_pages=len(pages),
-        n_chars=n_chars, contents=contents, sections=sections, problems=problems,
+        n_chars=n_chars, contents=contents, sections=sections, fees=fees, problems=problems,
     )  # fmt: skip
 
 

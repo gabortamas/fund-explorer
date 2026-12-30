@@ -342,14 +342,16 @@ def add_prospectus(
     typer.echo(("Registered" if new else "Already registered") + f" as {record.doc_id} -> "
                f"data/{record.path}")  # fmt: skip
     doc = parse_pages(pages, doc_id=record.doc_id, issuer=issuer, umbrella=umbrella,
-                      source=source, raw_path=record.path)  # fmt: skip
+                      source=source, raw_path=record.path, pdf=pdf)  # fmt: skip
     path = documents.save_parsed(doc)
     described = set(doc.funds_described())
     typer.echo(f"{doc.n_pages} pages, dated {doc.doc_date}, {len(doc.sections)} sections, "
                f"{len(described)} fund descriptions -> {path.with_suffix('')}.json/.md")  # fmt: skip
     typer.echo(f"Your funds in {umbrella}:")
     for fund in ours:
+        fees = [f"{f.share_classes} {f.ter}" for f in doc.fees if f.fund == fund]
         typer.echo(f"  {'found  ' if fund in described else 'MISSING'} {fund}")
+        typer.echo(f"          fees: {'; '.join(fees) or 'NOT FOUND'}")
     for problem in doc.problems:
         typer.echo(f"  Problem: {problem}")
     typer.echo("Next: `fundrag chunk`, then `fundrag embed`.")
@@ -436,16 +438,27 @@ def search(
         typer.echo("")
 
 
+def _matcher():
+    """Recognises fund names in a question; needs data/processed/funds.csv."""
+    from fundrag import funds as fund_table
+    from fundrag.index.fundmatch import FundMatcher
+
+    if not fund_table.funds_path().exists():
+        typer.echo("No fund table yet. Run `fundrag funds` first.")
+        raise typer.Exit(1)
+    return FundMatcher(fund_table.Funds.load())
+
+
 @app.command()
 def ask(
     question: str = typer.Argument(..., help='The question, in quotes'),
     method: str = MethodSearchOpt,
-    k: int = typer.Option(5, "--k", help="How many passages Claude gets"),
+    k: int = typer.Option(5, "--k", help="Passages per fund that has only a KID"),
     isin: list[str] = IsinFilterOpt,
     model: str = typer.Option(None, "--model", help="Claude model (default: Sonnet)"),
     show_passages: bool = typer.Option(False, "--show-passages", help="Print the passages"),
 ) -> None:
-    """Answer a question from the KIDs (naive RAG): search, then Claude answers, citing."""
+    """Answer a question from the fund documents (naive RAG): search, then Claude answers."""
     from fundrag.index.base import Filters
     from fundrag.index.chunk import chunks_path, load_chunks
     from fundrag.index.hybrid import open_retriever
@@ -462,8 +475,15 @@ def ask(
         typer.echo(str(err))
         raise typer.Exit(1) from err
     answer = rag_ask(question, retriever, method=method, k=k, corpus=load_chunks(),
+                     matcher=_matcher(),
                      filters=Filters(isins=isin or None), model=model or DEFAULT_MODEL)  # fmt: skip
+    for m in answer.mentions:
+        typer.echo(f'Fund recognised: "{m.text}" -> ' + " or ".join(m.names))
+    if answer.mentions:
+        typer.echo(f"Searched for: {answer.query}")
     typer.echo(f"\n{answer.text}\n")
+    if answer.cut_off:
+        typer.echo("Warning: the answer hit the length limit and is not complete.\n")
     typer.echo("Sources:")
     n_funds = len({i for c in load_chunks() for i in c.isins})
     for p in answer.passages:
@@ -574,38 +594,48 @@ def bench_questions() -> None:
 
 @bench_app.command("search")
 def bench_search(method: list[str] = MethodsOpt) -> None:
-    """Score the search methods: is the right passage among the 5 Claude would get? Free."""
+    """Score the search methods: is the right passage among those Claude would get? Free."""
     import csv
     from datetime import UTC, datetime
+    from functools import partial
 
     from fundrag.bench.scoring import score_search, summarise_search
     from fundrag.index.hybrid import open_retriever
     from fundrag.index.semantic import StaleIndexError
+    from fundrag.rag.retrieve import retrieve, retrieve_plain
 
     questions, corpus = _bench_inputs()
+    matcher = _matcher()
     methods = method or ["keyword", "meaning", "hybrid"]
     try:
         retrievers = {m: open_retriever(m) for m in methods}
     except (StaleIndexError, ValueError) as err:
         typer.echo(str(err))
         raise typer.Exit(1) from err
-    results = score_search(questions, retrievers, corpus)
-    summary = summarise_search(results)
     kinds = ["single", "comparison", "general", "all"]
-    typer.echo("Share of questions whose answer is among the 5 passages (MRR in brackets)\n")
-    typer.echo(f"{'':10}" + "".join(f"{k:>20}" for k in kinds))
-    for m in methods:
-        cells = []
-        for k in kinds:
-            n, hit, mrr = summary.get((m, k), (0, 0.0, 0.0))
-            cells.append(f"{hit:>8.0%} ({mrr:.2f}) n={n:<3}" if n else f"{'-':>20}")
-        typer.echo(f"{m:10}" + "".join(f"{c:>20}" for c in cells))
+    typer.echo("Share of questions whose answer is among Claude's passages (MRR in brackets)")
+    ways = {"plain": ("everything at once, best 5 (the first version)", retrieve_plain),
+            "by fund": ("recognise the fund, search its KID and prospectus apart (used by `ask`)",
+                        partial(retrieve, matcher=matcher))}  # fmt: skip
+    results = []
+    for way, (meaning, select) in ways.items():
+        scored = score_search(questions, retrievers, corpus, select)
+        results += [(way, r) for r in scored]
+        summary = summarise_search(scored)
+        typer.echo(f"\n{way}: {meaning}")
+        typer.echo(f"{'':10}" + "".join(f"{k:>20}" for k in kinds))
+        for m in methods:
+            cells = []
+            for k in kinds:
+                n, hit, mrr = summary.get((m, k), (0, 0.0, 0.0))
+                cells.append(f"{hit:>8.0%} ({mrr:.2f}) n={n:<3}" if n else f"{'-':>20}")
+            typer.echo(f"{m:10}" + "".join(f"{c:>20}" for c in cells))
     path = _runs_dir() / f"{datetime.now(UTC):%Y%m%d_%H%M%S}_search.csv"
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["question_id", "kind", "method", "rank"])
-        for r in results:
-            writer.writerow([r.question_id, r.kind, r.method, r.rank or ""])
+        writer.writerow(["question_id", "kind", "way", "method", "rank"])
+        for way, r in results:
+            writer.writerow([r.question_id, r.kind, way, r.method, r.rank or ""])
     typer.echo(f"\nPer question -> {path}")
 
 
@@ -625,6 +655,7 @@ def bench_answers(
     from fundrag.index.semantic import StaleIndexError
 
     questions, corpus = _bench_inputs()
+    matcher = _matcher()
     chosen = sample(questions, n)
     try:
         retriever = open_retriever(method)
@@ -639,10 +670,12 @@ def bench_answers(
     def show(r):
         fh.write(json.dumps(r.model_dump(), ensure_ascii=False) + "\n")
         fh.flush()
-        typer.echo(f"  {'ok  ' if r.correct else 'FAIL'} {r.kind:12} {r.question[:80]}")
+        note = "  (cut off)" if r.cut_off else ""
+        typer.echo(f"  {'ok  ' if r.correct else 'FAIL'} {r.kind:12} {r.question[:80]}{note}")
 
     try:
-        results = score_answers(chosen, retriever, corpus, method, model=model, on_result=show)
+        results = score_answers(chosen, retriever, corpus, method, model=model,
+                                matcher=matcher, on_result=show)  # fmt: skip
     finally:
         fh.close()
     by_kind = defaultdict(list)

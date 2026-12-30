@@ -1,11 +1,11 @@
 """Score search and answers on the generated test questions (bench/questions.py).
 
 Search (free, runs on the laptop, all three methods):
-  For each question: the passages the RAG pipeline would give Claude (top 25 results,
-  identical passages merged, best 5 kept). A question counts as **found** if every
-  gold group (fund + section) appears among those 5 passages; its **rank** is the
+  For each question: the passages the RAG pipeline would give Claude (rag/retrieve.py;
+  `select` can swap in the older, plain way for comparison). A question counts as
+  **found** if every gold group (fund + section) appears among them; its **rank** is the
   position of the passage that completes the last group. Reported per method and per
-  question kind: the share found ("hit rate at 5") and the mean reciprocal rank (MRR:
+  question kind: the share found ("hit rate") and the mean reciprocal rank (MRR:
   the average of 1/rank, 0 when not found; 1.0 means always first).
 
 Answers (costs one Claude call per question, plus a tiny judge call where needed):
@@ -13,7 +13,9 @@ Answers (costs one Claude call per question, plus a tiny judge call where needed
   - single / comparison: every expected value appears in the answer (numbers found by
     pattern, e.g. 0.07 % as "0.07%", 7490 as "7,490"), and the citations are valid;
   - general: the answer answers (not declines) and cites valid passages;
-  - unanswerable: the answer declines, i.e. says the documents do not contain it.
+  - unanswerable: the answer declines, i.e. says the documents do not contain it;
+  - always: the answer is complete. One that hit the length limit is wrong, whatever it
+    contains (until 26 December such answers could count as correct).
   Whether an answer answers or declines is judged by a small, cheap model (Haiku) with
   a one-word reply. Everything else is checked by plain code.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 import random
 import re
 from collections import defaultdict
+from collections.abc import Callable
 
 import anthropic
 from pydantic import BaseModel
@@ -30,10 +33,13 @@ from pydantic import BaseModel
 from fundrag.bench.questions import Expected, Question
 from fundrag.index.base import Retriever
 from fundrag.index.chunk import Chunk
-from fundrag.index.dedupe import Passage, merge_duplicates
-from fundrag.rag.answer import SEARCH_DEPTH, Answer, ask
+from fundrag.index.dedupe import Passage
+from fundrag.index.fundmatch import FundMatcher
+from fundrag.rag.answer import Answer, ask
+from fundrag.rag.retrieve import Retrieved, retrieve
 
 JUDGE_MODEL = "claude-haiku-5-5"
+JUDGE_MAX_TOKENS = 500  # one word is enough, but a model that thinks first needs room
 
 # --- does the answer contain the expected value? ---------------------------------------
 
@@ -95,15 +101,15 @@ def score_search(
     questions: list[Question],
     retrievers: dict[str, Retriever],
     corpus: list[Chunk],
-    k: int = 5,
+    select: Callable[..., Retrieved] = retrieve,
 ) -> list[SearchResult]:
+    """`select(question, retriever, corpus)` returns the passages Claude would get."""
     results = []
     for q in questions:
         if not q.gold:
             continue  # unanswerable: nothing to find
         for method, retriever in retrievers.items():
-            hits = retriever.search(q.text, k=SEARCH_DEPTH)
-            passages = merge_duplicates(hits, k=k, corpus=corpus)
+            passages = select(q.text, retriever, corpus).passages
             results.append(SearchResult(question_id=q.id, kind=q.kind, method=method,
                                         rank=found_at(passages, q.gold)))  # fmt: skip
     return results
@@ -138,14 +144,15 @@ Answer:
 {answer}"""
 
 
-def judge_declined(question: str, answer: str, client, model: str = JUDGE_MODEL) -> bool:
+def judge_declined(question: str, answer: str, client, model: str = JUDGE_MODEL) -> bool | None:
+    """True = declined, False = answered, None = the judge gave neither word."""
     response = client.messages.create(
-        model=model, max_tokens=5,
+        model=model, max_tokens=JUDGE_MAX_TOKENS,
         messages=[{"role": "user", "content": JUDGE_PROMPT.format(question=question,
                                                                    answer=answer)}],
     )  # fmt: skip
     word = "".join(b.text for b in response.content if b.type == "text").strip().upper()
-    return word.startswith("DECLINED")
+    return {"DECLINED": True, "ANSWERED": False}.get(word.rstrip("."))
 
 
 class AnswerResult(BaseModel):
@@ -156,6 +163,7 @@ class AnswerResult(BaseModel):
     values_found: bool | None  # all expected values present (None: nothing expected)
     citations_ok: bool  # cites at least one passage when answering, and none invented
     declined: bool | None  # judged; None when not judged
+    cut_off: bool = False  # hit the length limit
     correct: bool
     input_tokens: int
     output_tokens: int
@@ -170,9 +178,10 @@ def check_answer(q: Question, a: Answer, declined: bool | None) -> AnswerResult:
         correct = declined is False and citations
     else:
         correct = bool(values) and citations
+    correct = correct and not a.cut_off
     return AnswerResult(
         question_id=q.id, kind=q.kind, question=q.text, answer=a.text, values_found=values,
-        citations_ok=citations, declined=declined, correct=correct,
+        citations_ok=citations, declined=declined, cut_off=a.cut_off, correct=correct,
         input_tokens=a.input_tokens, output_tokens=a.output_tokens,
     )  # fmt: skip
 
@@ -184,13 +193,15 @@ def score_answers(
     method: str,
     client: anthropic.Anthropic | None = None,
     model: str | None = None,
+    matcher: FundMatcher | None = None,
     on_result=None,
 ) -> list[AnswerResult]:
     client = client or anthropic.Anthropic()
     results = []
     for q in questions:
         kwargs = {"model": model} if model else {}
-        a = ask(q.text, retriever, method=method, corpus=corpus, client=client, **kwargs)
+        a = ask(q.text, retriever, method=method, corpus=corpus, matcher=matcher,
+                client=client, **kwargs)  # fmt: skip
         declined = None
         if q.kind in ("general", "unanswerable"):
             declined = judge_declined(q.text, a.text, client)

@@ -7,14 +7,14 @@ cite each claim. Every number can then be traced to a page of a KID.
 
 "Naive" because it is the simplest version, one fixed pipeline with no decisions:
 
-    question -> search (hybrid by default, top 25)
-             -> merge identical passages (index/dedupe.py), keep the best 5
+    question -> choose the passages (rag/retrieve.py): recognise the fund, search its
+                KID and its prospectus, merge identical passages
              -> one call to Claude with the question and the numbered passages
              -> answer with citations [1], [2] + the list of sources
 
 It is the baseline that step 5 scores, and that the agent (steps 6-7) must beat: the
-agent will decide for itself what to search, filter by fund, look up structured fields
-or search again when the first passages do not answer the question.
+agent will decide for itself what to search, look up structured fields or search again
+when the first passages do not answer the question.
 
 Rules Claude gets (the system prompt below): use only the passages; cite them; say so
 when they do not contain the answer; explain in plain language; never recommend what to
@@ -38,11 +38,15 @@ from pydantic import BaseModel
 from fundrag import config
 from fundrag.index.base import Filters, Retriever
 from fundrag.index.chunk import Chunk
-from fundrag.index.dedupe import Passage, merge_duplicates
+from fundrag.index.dedupe import Passage
+from fundrag.index.fundmatch import FundMatcher, FundMention
+from fundrag.rag.retrieve import K, Retrieved, retrieve
 
 DEFAULT_MODEL = os.environ.get("FUNDRAG_ANSWER_MODEL", "claude-sonnet-5-5")
-SEARCH_DEPTH = 25  # results fetched before merging duplicates
-MAX_TOKENS = 1024
+# The longest answer allowed, in tokens (about 3/4 of a word each). It is a safety stop,
+# not a target: you pay only for what is written. It was 1,024 until 26 December, which
+# cut 3 of 40 answers off in mid-sentence. Newer models also count their thinking here.
+MAX_TOKENS = 8192
 
 SYSTEM_PROMPT = """\
 You answer questions from ordinary investors about EU investment funds, using only the \
@@ -62,6 +66,10 @@ those funds; when passages differ between funds, keep the funds apart.
 lines or table rows about one particular fund. Use such a line only if the passage \
 clearly ties it to the fund asked about; if it is unclear which fund a value belongs \
 to, say so instead of guessing.
+- If two documents give different values for the same thing, report both, each with its \
+document and date, and say that they differ. Do not pick one silently.
+- If a note says that a name in the question can mean several funds, say so in one \
+sentence and answer for each of them.
 - Explain in plain language for someone without financial training; explain a technical \
 term the first time you use it.
 - Inform, never advise: do not recommend buying, selling or choosing a fund, and do not \
@@ -78,7 +86,16 @@ class Answer(BaseModel):
     model: str | None = None  # None when Claude was not asked (nothing found)
     input_tokens: int = 0
     output_tokens: int = 0
+    stop_reason: str | None = None  # why Claude stopped: "end_turn" = it was finished
+    mentions: list[FundMention] = []  # funds recognised in the question
+    query: str | None = None  # the words really searched for
+    not_searched: list[str] = []  # funds left out because the question named too many
     asked_at: datetime
+
+    @property
+    def cut_off(self) -> bool:
+        """The answer hit MAX_TOKENS and ends in the middle: never count it as correct."""
+        return self.stop_reason == "max_tokens"
 
     @property
     def cited(self) -> list[int]:
@@ -110,34 +127,48 @@ def format_passages(passages: list[Passage]) -> str:
     return "\n\n".join(blocks)
 
 
+def notes(found: Retrieved) -> str:
+    """What Claude must know about how the question's fund names were understood."""
+    lines = [f'Note: "{m.text}" can mean {len(m.names)} funds in this collection: '
+             + "; ".join(f"{n} ({i})" for n, i in zip(m.names, m.isins, strict=True)) + "."
+             for m in found.mentions if m.ambiguous]  # fmt: skip
+    if found.not_searched:
+        lines.append("Note: the question names too many funds to search them all. Not "
+                     "searched: " + "; ".join(found.not_searched) + ". Say so.")  # fmt: skip
+    return "\n".join(lines) + "\n\n" if lines else ""
+
+
 def ask(
     question: str,
     retriever: Retriever,
     *,
     method: str = "hybrid",
-    k: int = 5,
+    k: int = K,
     filters: Filters | None = None,
     corpus: list[Chunk] | None = None,
+    matcher: FundMatcher | None = None,
     client: anthropic.Anthropic | None = None,
     model: str = DEFAULT_MODEL,
 ) -> Answer:
-    """Search, merge duplicates, and have Claude answer from the passages only.
+    """Choose the passages (rag/retrieve.py) and have Claude answer from them only.
 
-    `corpus` (all chunks) lets a passage list every fund whose KID has the same text,
-    not only those the search returned. `client` can be swapped for a fake in tests.
+    `corpus` (all chunks) lets a passage list every fund whose KID has the same text, and
+    tells which document types there are. `matcher` recognises fund names; without it
+    no fund is singled out. `k`: see rag/retrieve.py. `client` can be swapped for a fake
+    in tests.
     """
-    hits = retriever.search(question, k=SEARCH_DEPTH, filters=filters)
-    if corpus is not None and filters:
-        corpus = [c for c in corpus if filters.allows(c)]
-    passages = merge_duplicates(hits, k=k, corpus=corpus)
+    found = retrieve(question, retriever, corpus, matcher=matcher, filters=filters, k=k)
+    passages = found.passages
+    understood = {"mentions": found.mentions, "query": found.query,
+                  "not_searched": found.not_searched}  # fmt: skip
     now = datetime.now(UTC)
     if not passages:  # nothing to answer from: do not pay for a call
-        return Answer(question=question, method=method, passages=[], asked_at=now,
-                      text="No KID passage matched this question, so I cannot answer it "
+        return Answer(question=question, method=method, passages=[], asked_at=now, **understood,
+                      text="No passage matched this question, so I cannot answer it "
                            "from the documents.")  # fmt: skip
 
     client = client or anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
-    user = f"<passages>\n{format_passages(passages)}\n</passages>\n\nQuestion: {question}"
+    user = f"<passages>\n{format_passages(passages)}\n</passages>\n\n{notes(found)}Question: {question}"
     response = client.messages.create(
         model=model,
         max_tokens=MAX_TOKENS,
@@ -153,7 +184,9 @@ def ask(
         model=model,
         input_tokens=response.usage.input_tokens or 0,
         output_tokens=response.usage.output_tokens or 0,
+        stop_reason=response.stop_reason,
         asked_at=now,
+        **understood,
     )
 
 
@@ -164,6 +197,7 @@ def save_answer(answer: Answer, runs_dir: Path | None = None) -> Path:
     path = runs_dir / f"{answer.asked_at:%Y%m%d_%H%M%S}.json"
     record = answer.model_dump(mode="json")
     record["cited"] = answer.cited
+    record["cut_off"] = answer.cut_off
     for saved, passage in zip(record["passages"], answer.passages, strict=True):
         saved["source"] = passage.source  # readable summary next to the full chunks
     path.write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")

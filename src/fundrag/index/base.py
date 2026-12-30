@@ -34,12 +34,14 @@ class Filters(BaseModel):
     isins: list[str] | None = None  # only text that applies to at least one of these
     section_keys: list[str] | None = None  # only these sections, e.g. ["composition_of_costs"]
     doc_types: list[str] | None = None  # only these document types
+    scopes: list[str] | None = None  # only text about a "share_class", "fund" or "umbrella"
 
     def allows(self, chunk: Chunk) -> bool:
         return (
             (not self.isins or not set(chunk.isins).isdisjoint(self.isins))
             and (not self.section_keys or chunk.section_key in self.section_keys)
             and (not self.doc_types or chunk.doc_type in self.doc_types)
+            and (not self.scopes or chunk.scope in self.scopes)
         )
 
 

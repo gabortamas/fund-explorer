@@ -11,8 +11,10 @@ from fundrag import config
 from fundrag.bench import questions as bq
 from fundrag.bench.questions import Expected, Question
 from fundrag.bench.scoring import (
+    JUDGE_MODEL,
     check_answer,
     found_at,
+    judge_declined,
     mentions,
     sample,
     score_answers,
@@ -174,8 +176,22 @@ def test_unanswerable_must_decline_and_general_must_answer():
     assert not check_answer(general, answer("Not in the documents."), declined=True).correct
 
 
+def test_an_answer_cut_off_at_the_limit_is_never_correct():
+    q = Question(id="q", kind="single", template="t", text="q",
+                 expected=[exp(0.07, "pct")])  # fmt: skip
+    a = answer("It costs 0.07% [1]. The fund al")
+    a.stop_reason = "max_tokens"
+    result = check_answer(q, a, None)
+    assert result.values_found and result.cut_off and not result.correct
+
+
+def test_judge_gives_yes_no_or_unclear():
+    for verdict, expected in (("DECLINED", True), ("Answered.", False), ("Hm", None)):
+        assert judge_declined("q", "a", FakeClaude("", verdict)) is expected
+
+
 class FakeClaude:
-    """Answers every RAG call with a fixed text; the judge (max_tokens=5) with a verdict."""
+    """Answers every RAG call with a fixed text; the judge (another model) with a verdict."""
 
     def __init__(self, reply: str, verdict: str):
         self.reply, self.verdict, self.calls = reply, verdict, []
@@ -183,7 +199,7 @@ class FakeClaude:
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
-        text = self.verdict if kwargs["max_tokens"] == 5 else self.reply
+        text = self.verdict if kwargs["model"] == JUDGE_MODEL else self.reply
         return NS(content=[NS(type="text", text=text)],
                   usage=NS(input_tokens=100, output_tokens=10), stop_reason="end_turn")  # fmt: skip
 
@@ -199,7 +215,7 @@ def test_score_answers_calls_the_judge_only_where_needed():
     claude = FakeClaude("Costs are 0.07% [1].", "DECLINED")
     results = score_answers(qs, Fixed(), CORPUS, "hybrid", client=claude)
     assert [r.correct for r in results] == [True, True]
-    assert [c["max_tokens"] for c in claude.calls].count(5) == 1  # one judge call
+    assert [c["model"] for c in claude.calls].count(JUDGE_MODEL) == 1  # one judge call
 
 
 def test_sample_is_balanced_and_repeatable():

@@ -18,10 +18,11 @@ Only funds in your corpus (the fund table) are kept: the iShares III plc prospec
 describes 85 funds, of which 7 are yours. The descriptions of the other 78 are skipped,
 so they cannot crowd the search. Umbrella-wide text is kept whole.
 
-Caution, recorded for the test questions: some umbrella-wide sections contain tables
-with one row per fund (e.g. "FUND EXPENSES"). Such a chunk applies to all funds, but a
-given row only to one; the answer step is told to use only what is stated for the fund
-asked about.
+The fee table in "FUND EXPENSES" has rows for every fund. Its rows are taken out of the
+umbrella-wide text and written as one small chunk per fund, so a fee can only be found
+together with the fund it belongs to. Other umbrella-wide sections may still contain
+tables with one row per fund; for those, the answer step is told to use only what is
+stated for the fund asked about.
 
 Pieces are cut at sentence ends, at most MAX_CHARS long, with one sentence of overlap,
 as for long KID sections; every piece keeps the pages it spans.
@@ -33,9 +34,9 @@ import re
 
 from fundrag.funds import Funds
 from fundrag.index.chunk import MAX_CHARS, Chunk
-from fundrag.parse.prospectus import Line, ParsedProspectus
+from fundrag.parse.prospectus import Line, ParsedProspectus, ProspectusSection, slug
 
-CHUNKER_VERSION = "prospectus-chunks-1"
+CHUNKER_VERSION = "prospectus-chunks-2"
 SKIP_KEYS = {"cover", "directory"}  # list of funds on the cover; names and addresses
 MIN_CHARS = 40  # drop scraps such as a lone heading left at the end of a section
 _SENTENCE_END = re.compile(r"[.:;!?)]\s*$")
@@ -74,6 +75,60 @@ def split_lines(lines: list[Line], max_chars: int = MAX_CHARS) -> list[tuple[str
     return out
 
 
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def fee_sections(doc: ParsedProspectus) -> list[ProspectusSection]:
+    """One small section per fund, written from its rows in the fee table."""
+    expenses = next((s for s in doc.sections if s.key == "fund_expenses"), None)
+    if not expenses or not doc.fees:
+        return []
+    # The footnote that explains the asterisk: "* For the current TER charged on ..."
+    note: list[str] = []
+    for line in expenses.lines:
+        if note or line.text.startswith("* "):
+            note.append(line.text)
+            if line.text.endswith("."):
+                break
+    out = []
+    for fund in dict.fromkeys(f.fund for f in doc.fees):
+        rows = [f for f in doc.fees if f.fund == fund]
+        texts = [f"Total Expense Ratio (TER, the yearly fee) of {fund}, by share class:"]
+        texts += [f"- {f.share_classes}: {f.ter}" for f in rows]
+        if any("*" in f.ter for f in rows):
+            texts += note
+        pages = [f.page for f in rows]
+        lines = [Line(page=pages[0], text=t) for t in texts]
+        lines[-1].page = pages[-1]
+        out.append(ProspectusSection(
+            key=f"fund_expenses/{slug(fund)}", level=2, parent="fund_expenses",
+            title=f"Fee table: {fund}", fund=fund, page_start=pages[0], page_end=pages[-1],
+            lines=lines,
+        ))  # fmt: skip
+    return out
+
+
+def without_fee_rows(section: ProspectusSection, doc: ParsedProspectus) -> ProspectusSection:
+    """FUND EXPENSES without the lines that came from the fee table."""
+    first, last = doc.fees[0].page, doc.fees[-1].page
+    # Spaces are ignored; a long name may be broken over two lines, hence "part of".
+    names = " ".join({_squash(f.fund) for f in doc.fees})
+    values = {_squash(f.share_classes + f.ter) for f in doc.fees}
+
+    def from_table(line: Line) -> bool:
+        if not first <= line.page <= last:
+            return False
+        text = _squash(line.text)
+        value = next((v for v in values if text.endswith(v)), "")
+        name = text.removesuffix(value)  # what stands before the value, if anything
+        return text == "FundFund/ShareClassesTER" or (
+            name in names and (bool(value) or len(name) > 3)
+        )
+
+    return section.model_copy(update={"lines": [x for x in section.lines if not from_table(x)]})
+
+
 def chunk_prospectus(
     doc: ParsedProspectus, funds: Funds, max_chars: int = MAX_CHARS
 ) -> list[Chunk]:
@@ -83,8 +138,10 @@ def chunk_prospectus(
     ours = {r.fund for r in funds.rows if r.umbrella == doc.umbrella}
     titles = {s.key: s.title for s in doc.sections}
     when = doc.doc_date.isoformat() if doc.doc_date else "undated"
+    sections = [without_fee_rows(s, doc) if s.key == "fund_expenses" and doc.fees else s
+                for s in doc.sections] + fee_sections(doc)  # fmt: skip
     chunks = []
-    for s in doc.sections:
+    for s in sections:
         if s.key in SKIP_KEYS or not s.lines:
             continue
         if s.fund:  # a fund's own subsection

@@ -60,16 +60,22 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   contents (33 of 34 headings found; one sub-heading is printed differently and merged
   into the section before it); "FUND DESCRIPTIONS" split per fund (85 funds, all 7 of
   yours found), the sustainability annexes per fund. 675 chunks: 661 apply to all 7 of
-  your funds in the umbrella, 14 are your 7 funds' own descriptions; the other 78
-  funds' descriptions are skipped. Searching with a fund filter returns that fund's KID,
-  its own description and the umbrella-wide sections, and never another fund's
-  description. See "Prospectuses".
-- **Second review (26 Dec, by Claude Opus 5.6, no code changed):** see "Review of
-  26 Dec". In short: adding the prospectus made KID questions harder to answer
-  (keyword search, single-fund questions: 65% -> 57%); three of the 40 baseline answers
-  were cut off at the length limit and still scored as correct; moving to a newer
-  Claude model before fixing search would not repair the failures measured so far.
-- **Tests:** 203 (`uv run pytest`; some run once per real KID); 4 of them need a running
+  your funds in the umbrella, 14 are your 7 funds' own descriptions (since 26 Dec: 654
+  and 21, see below); the other 78 funds' descriptions are skipped. Searching with a
+  fund filter returns that fund's KID, its own description and the umbrella-wide
+  sections, and never another fund's description. See "Prospectuses".
+- **Second review (26 Dec, by Claude Opus 5.6):** see "Review of 26 Dec". In short:
+  adding the prospectus had made KID questions harder to answer; three of the 40 baseline
+  answers were cut off at the length limit and still scored as correct; a newer Claude
+  model would not repair either.
+- **Search and scoring repaired (26 Dec):** see "After the repair". The fund is
+  recognised in the question by plain code, its KID and its prospectus are searched
+  separately, and fees are read from the prospectus table row by row. Right passage found
+  with hybrid search: single-fund questions 57% -> 98%, comparisons 0% -> 100%. Answers
+  that hit the length limit now count as wrong. Answers on the same 40
+  questions: 26 -> 40 correct, none cut off (see "After the repair"). The test is now too
+  easy to show further progress.
+- **Tests:** 232 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -84,13 +90,18 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   share by default.
 - Several parts still follow iShares wording or websites: the agent's system prompt,
   the list of issuer websites in `collect/verify.py`, the regex field extractor and the
-  chunker's fund-name pattern. Next step 6 makes them issuer-agnostic.
-- Prospectus: the umbrella-wide sections contain tables with one row per fund (e.g.
-  "FUND EXPENSES": the TER of each fund). The text extraction puts each fee line above
-  the fund name it belongs to, so a chunk can show "0.20%" between two funds' names.
-  The answer step is told to use a value only when it is clearly tied to the fund asked
-  about, but this is the likeliest source of confidently wrong answers so far, and
-  needs its own test questions.
+  chunker's fund-name pattern. Next step 5 makes them issuer-agnostic.
+- Prospectus: only the fee table is read as a table. Other umbrella-wide tables with one
+  row per fund still come out as lines of text; the answer step is told to use a value
+  only when it is clearly tied to the fund asked about.
+- Fund names are recognised by code from the fund list: full names, short forms ("the
+  S&P 500 ETF") and ISINs, but no spelling mistakes or descriptions ("the American tech
+  fund"). Those questions are searched across all funds. A question about an index
+  ("What is the MSCI World Index?") is taken as one about the funds that track it.
+- Documents can disagree. The prospectus of 30 Nov 2026 gives iShares Core € Corp Bond a
+  fee of 0.20%, its KID of 9 Apr 2026 0.09%, and the prospectus itself refers to the KID
+  for the current fee. Claude is told to report both with their dates. The other 6 funds
+  agree.
 - Two document registers: KIDs in the manifest (one ISIN each), the prospectus in
   `data/documents.jsonl` (with a scope: umbrella "iShares III plc"). To be merged when
   the next document type arrives, giving the manifest the same scope field.
@@ -102,34 +113,27 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **Repair search and scoring** (from the review of 26 Dec):
-   - match the fund name in plain code, filter by it, and search with the remaining
-     words, once per fund for comparisons;
-   - search KIDs and prospectuses separately and give Claude some of each, so that the
-     long prospectus cannot crowd out the short KID;
-   - fold "riskier"/"risky" to "risk" in keyword search;
-   - raise the answer length limit, and mark an answer that hits it as cut off, not
-     as correct;
-   - read the prospectus fee table as a table, so each fee stays with its fund.
-2. **An honest test set** (first review, finding 3): questions the fields cannot answer
+1. **An honest test set** (first review, finding 3): questions the fields cannot answer
    (derivatives, securities lending, hedging; from the prospectus), vaguer and ambiguous
-   fund names ("the S&P 500 ETF", EM Acc or Dist), advice-seeking questions; "wrong
+   fund names ("the S&P 500 ETF", EM Acc or Dist), documents that disagree (the € Corp
+   Bond fee), questions whose answer sits in two sections (exit fees and dealing for "Can I
+   take my money out early?"), questions about all funds at once, advice-seeking questions; "wrong
    value" counted apart from "declined"; comparisons checked for the right verdict;
    citations checked to contain the value; a paired test (McNemar) for differences; the
    whole KID as context as a second baseline. Then compare the Claude models on it
    (Sonnet 5.5, Sonnet 5.6, Opus 5.6).
-3. **The agent (step 6)**, measured against those baselines: one tool loop shared with
+2. **The agent (step 6)**, measured against those baselines: one tool loop shared with
    the collector agent (budget, run record, fake-client tests), with four tools: find
    funds by text (all candidate share classes, so ambiguity shows), get fields with
    document and page (review finding 2: fields with their source), read a section, and
    search (for long documents). Tuned on the prospectus, not on KIDs.
-4. **Past performance documents** (and previous performance scenarios), the first
+3. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
    collector and the manifest more than one document type, with little risk.
-5. **The other 6 prospectuses** (iShares plc: 5 funds, iShares II, IV and VII: 3 each,
+4. **The other 6 prospectuses** (iShares plc: 5 funds, iShares II, IV and VII: 3 each,
    iShares V: 2, iShares VI: 1), once the first one works.
-6. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
+5. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
    three are about variety between issuers. Factsheets also come out monthly, so they
    need a refresh and a history of values (the first real job for a scheduler).
    Every component stays issuer-agnostic: one
@@ -150,12 +154,12 @@ compare and understand funds, with every fact traceable to its KID (see "Product
      guard either one.
    - **Chunker:** take the fund name from the universe CSV or the extracted fields, not
      from the iShares phrase `(the "Fund")`.
-7. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
+6. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
    check (the agent accepts the first valid KID it finds, not necessarily the newest);
    a cheap rule before the agent once the corpus covers hundreds of funds.
-8. **The web product** (see "Product"), once step 4 answers questions: the screener
+7. **The web product** (see "Product"), once step 4 answers questions: the screener
    fields in the REST API, then a web front end that calls the API.
-9. **Infrastructure, only if the product needs it:** a hosting service that runs the
+8. **Infrastructure, only if the product needs it:** a hosting service that runs the
    `Dockerfile`; MinIO, Airflow and Kubernetes are parked.
 
 ## Product (target)
@@ -241,12 +245,15 @@ title is found as a heading line on or just after its page. "FUND DESCRIPTIONS" 
 at fund names followed by "Investment Objective", SCHEDULE VIII (the sustainability
 annexes) at "Product name:". Every line keeps its page, for citations. Not yet detected:
 the headed paragraphs inside long sections (e.g. 47 pages of "RISK FACTORS"), which are
-cut at sentence ends instead.
+cut at sentence ends instead. The fee table in "FUND EXPENSES" is read from its cells
+(`read_fees`), because in the plain text a fee can stand above the name of its fund: 168
+rows for 85 funds. `add-prospectus` prints the fees of your funds.
 
 **Chunking** (`index/chunk_prospectus.py`) marks every chunk with the funds it applies
 to, using the fund table: a fund's own description or annex applies to that fund's share
 classes (scope "fund"); everything else to every share class of the umbrella in the
-corpus (scope "umbrella"). Descriptions of funds outside the corpus are skipped. Each
+corpus (scope "umbrella"). The fee rows are taken out of the common text and become one
+small chunk per fund. Descriptions of funds outside the corpus are skipped. Each
 chunk's header says so:
 
 ```
@@ -268,9 +275,9 @@ the same chunking and search as before. The manifest's `doc_type` already record
 | Source | What it adds beyond the KID | Use in the product | When |
 |---|---|---|---|
 | PRIIPs KID | risk class, holding period, scenarios, costs | everything so far | now |
-| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 4 |
-| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | iShares III plc added 10 Dec; others: next step 5 |
-| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 6 |
+| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 3 |
+| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | iShares III plc added 10 Dec; others: next step 4 |
+| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 5 |
 | Holdings files (ETFs, often daily CSV) | every security and its weight | overlap between funds (a calculation on the holdings tables) | later |
 | SFDR annexes (Article 8/9 templates) | Article 6/8/9 class, sustainability characteristics | ESG filter and questions | later |
 | EMT / EET data templates (FinDatEx) | costs and the issuer's own **target market**; ESG data, machine-readable | "my situation" screen, without advice | later |
@@ -536,22 +543,28 @@ fundrag ask "..." -m keyword          # the same with keyword search only
 RAG (retrieval-augmented generation): first find the relevant KID passages, then let
 Claude answer from them, and only from them, citing each claim. `rag/answer.py`:
 
-1. Search (hybrid by default), 25 results.
-2. Merge identical passages (`index/dedupe.py`): results whose text is word-for-word the
+1. Recognise the fund (`index/fundmatch.py`, plain code): full name, short form or ISIN.
+   Its name is then taken out of the search words, because every chunk header repeats it
+   and it would drown the actual question. A name that fits two funds ("MSCI World": the
+   Core fund and the older one) keeps both, and Claude is told to say so.
+2. Search each named fund separately, on three "shelves" (`rag/retrieve.py`): its KID
+   (best 3), the prospectus pages about this fund (best 2) and the prospectus pages about
+   every fund (best 2). A fund with only a KID gets its best 5. Without a named fund, the
+   same shelves are searched across all funds.
+3. Merge identical passages (`index/dedupe.py`): results whose text is word-for-word the
    same become one passage that lists every fund whose KID contains it, also the copies
    the search did not return. Only identical texts merge: the 24 risk-indicator
-   sections are 6 distinct texts (one per risk class), and those stay apart.
-3. Keep the best 5 passages, numbered [1]-[5], and send them with the question to
-   Claude (Sonnet by default; `--model` or `FUNDRAG_ANSWER_MODEL` to change). The rules
-   in the system prompt: use only the passages, cite them, copy numbers exactly, say
-   when the passages do not answer the question, plain language, and inform but never
-   advise.
-4. Print the answer and the sources (which passages were cited, which funds they apply
-   to), warn if the answer cites a passage that does not exist, and save the full
+   sections are 6 distinct texts (one per risk class), and those stay apart. Then number
+   the passages [1], [2], ... and send them with the question to Claude (Sonnet by
+   default; `--model` or `FUNDRAG_ANSWER_MODEL` to change). The rules in the system
+   prompt: use only the passages, cite them, copy numbers exactly, say when the passages
+   do not answer the question or disagree, plain language, and inform but never advise.
+4. Print the recognised fund, the answer and the sources (which passages were cited, which funds they apply
+   to), warn if the answer cites a passage that does not exist or was cut off, and save the full
    record in `data/rag_runs/` (kept out of git) for step 5.
 
-"Naive" because it is one fixed pipeline: it does not decide what to search, filter by
-fund on its own, or search again when the passages do not answer. That is the agent's
+"Naive" because it is one fixed pipeline: it does not decide what to search, or search
+again when the passages do not answer. That is the agent's
 job (steps 6-7), and this baseline is what the agent must beat.
 
 ### First observations (5 Dec)
@@ -582,7 +595,7 @@ that name no fund, the fund name is noise to the model).
 
 ```bash
 fundrag bench questions            # 218 test questions -> data/eval/questions.jsonl
-fundrag bench search               # all three searches; free, under a minute
+fundrag bench search               # all three searches, old and new way; free, 1-3 minutes
 fundrag bench answers              # 40 questions, hybrid search; 40 Claude calls
 fundrag bench answers -m keyword --model claude-haiku-5-5    # a variant
 ```
@@ -605,8 +618,9 @@ between methods and changes. And the correct answers come from the unchecked ans
 (see "Known limits").
 
 **Scoring search** (`bench/scoring.py`, free). For each question and each method, the
-5 passages the RAG pipeline would give Claude (identical passages merged); found if
-every needed fund + section is among them. Reported: the share found ("hit rate at 5")
+passages the RAG pipeline would give Claude (identical passages merged); found if
+every needed fund + section is among them. Shown twice: "plain" (the first version,
+everything searched at once) and "by fund" (what `ask` does). Reported: the share found
 and MRR (mean of 1/rank of the right passage, 0 if missing; 1.0 = always first).
 Per-question ranks go to `data/eval/runs/` (kept out of git).
 
@@ -615,7 +629,7 @@ and unanswerable questions, 6 comparisons, single-fund questions spread over the
 templates; the same 40 every run) goes through `fundrag ask`. Plain code checks the
 values (e.g. 0.07 % found as "0.07%", 7490 as "7,490") and the citations. Whether an
 answer answers or declines is judged by Haiku with a one-word reply; that judge has not
-been checked against a person either.
+been checked against a person either. An answer cut off at the length limit is wrong.
 
 ### Baseline (5 Dec)
 
@@ -652,12 +666,12 @@ What it shows:
 ## Review of 26 Dec (Claude Opus 5.6)
 
 Measured with keyword search on the 212 questions of step 5 that have something to find;
-share whose right KID section is among the 5 passages. A prototype, not yet in the code.
+share whose right KID section is among the 5 passages. A prototype, built that day.
 
 | Keyword search | single (192) | of these, the 7 funds with a prospectus (56) | comparison (16) |
 |---|---|---|---|
 | KIDs only | 65% | 70% | 0% |
-| KIDs + prospectus (the code today) | 57% | 54% | 0% |
+| KIDs + prospectus (the code before) | 57% | 54% | 0% |
 | + fund matched by code, name words removed | 82% | 57% | 50% |
 | + KIDs and prospectus searched separately (best 3 + best 2) | 99% | 100% | 50% |
 | + "riskier"/"risky" folded to "risk" | 99% | 100% | 100% |
@@ -674,9 +688,57 @@ share whose right KID section is among the 5 passages. A prototype, not yet in t
   sound was wrong on this point: general is 1 of 4 complete, not 4 of 4.
 - **Newer models.** The 14 failed answers were search misses, which no answering model
   can repair. Sonnet 5.6 and Opus 5.6 also always think first, and thinking counts
-  towards the length limit, so with today's 1,024 more answers would be cut off. Raise
+  towards the length limit, so with the old 1,024 more answers would be cut off. Raise
   the limit first, then compare the models. The judge's limit of 5 tokens works with
   Haiku 5.5, but would not with a 5.6 model.
+
+### After the repair (26 Dec)
+
+`fundrag bench search`, with the prospectus in the index; share found (hybrid = default):
+
+| | single (192) | comparison (16) | general (4) |
+|---|---|---|---|
+| keyword, plain -> by fund | 57% -> 98% | 0% -> 100% | 100% -> 100% |
+| meaning, plain -> by fund | 44% -> 92% | 0% -> 100% | 100% -> 100% |
+| hybrid, plain -> by fund | 57% -> 98% | 0% -> 100% | 100% -> 100% |
+
+Two extra checks with hybrid search, outside the 218 questions:
+
+- **Short names** ("the MSCI World ETF" instead of the full name): single 85% -> 99%,
+  comparisons 12% -> 100%.
+- **Prospectus questions** (5 wordings about fees and investment policy x 7 funds): 35 of
+  35. With only two shelves, KID and prospectus, it was 9 of 35, because the common pages
+  crowded out the fund's own; hence the third shelf. Keyword search alone gets 32: it
+  misses rewordings, which is the reason to keep hybrid.
+
+Read these numbers with care: the questions come from templates, and the faults were known
+when the repair was written.
+
+**Answers** (`fundrag bench answers`, hybrid, Sonnet 5.5, the same 40 questions as on 5 Dec):
+
+| | single (24) | comparison (6) | general (4) | unanswerable (6) | all (40) |
+|---|---|---|---|---|---|
+| 5 Dec | 16 | 0 | 4 (3 of them cut off) | 6 | 26 |
+| 26 Dec | 24 | 6 | 4 | 6 | 40 |
+
+About 3,900 tokens in and 610 out per question (5 Dec: 3,600 and 540). None was cut off;
+7 were longer than the old limit of 1,024 tokens. 14 questions improved and none got
+worse (exact McNemar test: p = 0.0001). With 40 of 40, the 95% lower bound is about 93%,
+and only for questions of this kind.
+
+Claude Opus 5.6 also read all 40 answers. The values and the comparison verdicts are
+right, but the automatic score misses three weaknesses:
+
+- **It cannot look further (4 answers).** "Can I take my money out early?" ends with "I
+  cannot say whether these funds charge exit fees". All 24 KIDs say they do not, in a
+  section that was not among the passages. One fixed search cannot follow such a pointer;
+  the agent can.
+- **"All funds" questions are incomplete.** "Can I lose all my money?" lists risk classes
+  2, 4 and 5 and does not say that 4 of the 24 funds are in classes 1 and 3. The fields
+  table has this; passages are the wrong source for it.
+- **A wrong explanation next to right numbers.** For Global Clean Energy it says the
+  5-year costs "also include costs other than the ongoing costs". They do not: the KID
+  applies the yearly rate to an investment that grows. Checking values cannot catch this.
 
 ## The REST API
 

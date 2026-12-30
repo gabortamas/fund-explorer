@@ -12,7 +12,7 @@ from fundrag import funds as F
 from fundrag.index.base import Filters
 from fundrag.index.chunk_prospectus import chunk_prospectus, split_lines
 from fundrag.index.keyword import KeywordIndex
-from fundrag.parse.prospectus import Line, document_date, parse_pages, read_contents
+from fundrag.parse.prospectus import Line, document_date, parse_pages, read_contents, read_fees
 
 PAGES = [
     # page 1: cover and table of contents
@@ -133,6 +133,50 @@ def test_prospectus_of_an_umbrella_without_your_funds_gives_no_chunks():
     doc = parse_pages(PAGES, doc_id="p", issuer="iShares", umbrella="iShares IV plc",
                       source="s", raw_path="x")  # fmt: skip
     assert chunk_prospectus(doc, TABLE) == []
+
+
+# --- the fee table ---------------------------------------------------------------------
+
+HEADER = ["Fund", "Fund / Share Classes", "TER"]
+FEE_TABLES = [
+    (3, [HEADER, ["iShares Core MSCI World\nUCITS ETF", "Unhedged Share Classes", "0.20%"]]),
+    # the next page starts in the middle of the same fund: no name in the first cell
+    (4, [HEADER, [None, "Currency Hedged Share Classes", "Up to 1.00%*"],
+         ["iShares Core MSCI Europe UCITS ETF EUR (Acc)", "Unhedged Fund", "0.12%"]]),
+    (4, [["Country", "Agent", "City"], ["Austria", "Bank", "100%"]]),  # another table
+]  # fmt: skip
+
+
+def test_each_fee_stays_with_its_fund():
+    assert [(f.fund, f.ter, f.page) for f in read_fees(FEE_TABLES)] == [
+        ("iShares Core MSCI World UCITS ETF", "0.20%", 3),
+        ("iShares Core MSCI World UCITS ETF", "Up to 1.00%*", 4),
+        ("iShares Core MSCI Europe UCITS ETF EUR (Acc)", "0.12%", 4),
+    ]
+
+
+def test_fee_rows_become_one_chunk_per_fund_and_leave_the_common_text():
+    # As plain text, the fee of MSCI World stands above its name: easy to misread.
+    fees_page = (
+        "FUND EXPENSES\nThe Company employs a single flat fee for each Fund.\n"
+        "Fund Fund / Share Classes TER\n"
+        "Unhedged Share Classes 0.20%\niShares Core MSCI World\nUCITS ETF\n"
+        "Currency Hedged Share Classes Up to 1.00%*\n"
+        "iShares Core MSCI Europe UCITS ETF EUR (Acc) Unhedged Fund 0.12%\n"
+        "* For the current TER see the KID.\nThe Manager pays the auditors.\n3"
+    )
+    pages = [PAGES[0].replace("RISK FACTORS .", "FUND EXPENSES "), PAGES[1], fees_page, PAGES[3]]
+    doc = parse_pages(pages, doc_id="p", issuer="iShares", umbrella="iShares III plc",
+                      source="s", raw_path="x")  # fmt: skip
+    doc.fees = [f.model_copy(update={"page": 3}) for f in read_fees(FEE_TABLES)]
+    chunks = {c.section_key: c for c in chunk_prospectus(doc, TABLE)}
+    world = chunks["fund_expenses/ishares_core_msci_world_ucits_etf"]
+    assert world.isins == ["IE00B4L5Y983"] and world.scope == "fund"
+    assert "- Unhedged Share Classes: 0.20%" in world.text and "0.12%" not in world.text
+    assert "* For the current TER" in world.text
+    common = chunks["fund_expenses"]
+    assert "%" not in common.text and "single flat fee" in common.text
+    assert "The Manager pays the auditors." in common.text
 
 
 def test_split_lines_keeps_pages_and_cuts_at_sentences():

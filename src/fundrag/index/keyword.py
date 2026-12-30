@@ -53,12 +53,19 @@ STOPWORDS = frozenset((
 _TOKEN = re.compile(r"[a-z0-9]+(?:[.,][0-9]+)*")
 
 
+# Forms of a key word that the plural rule below cannot join. Kept short on purpose:
+# every entry is a guess about language, and should come from a question that failed.
+_SAME_WORD = {"risky": "risk", "riskier": "risk", "riskiest": "risk"}
+
+
 def _fold_plural(word: str) -> str:
     """'costs' -> 'cost', 'fees' -> 'fee', 'policies' -> 'policy'. Deliberately crude.
 
     Real stemmers (e.g. Porter's) do much more; for search this simple rule catches the
     most common mismatch (question in singular, KID in plural) without surprises.
     """
+    if word in _SAME_WORD:
+        return _SAME_WORD[word]
     if len(word) <= 3 or not word.isalpha():
         return word
     if word.endswith("ies"):
@@ -91,7 +98,7 @@ class KeywordIndex:
 
     @classmethod
     def from_file(cls, path: Path | None = None) -> KeywordIndex:
-        """Build the index from data/processed/chunks/kid_chunks.jsonl (`fundrag chunk`)."""
+        """Build the index from data/processed/chunks/chunks.jsonl (`fundrag chunk`)."""
         return cls(load_chunks(path))
 
     def _term_score(self, word: str, i: int) -> float:
