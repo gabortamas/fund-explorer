@@ -1,0 +1,555 @@
+# The hard test set (step 5b): 44 questions written by Claude from the documents on
+# 30 Dec 2026, as people would ask them. Read by src/fundrag/bench/hard.py.
+#
+# facts    what a right answer must say (all of them)
+# wrong    mistakes that make the answer wrong, whatever else it says
+# sources  where the facts stand: [ISIN of the KID, or "prospectus", exact words].
+#          tests/test_hard.py checks that these words really are in the documents.
+# table    for questions about all funds: the rule applied to the extracted fields
+# held_out true = keep out of sight while improving the assistant. The program prints
+#          only totals for these, so that we do not tune it to questions we have seen.
+
+# --- the answer stands in two sections --------------------------------------------------
+
+[[question]]
+id = "exit_early_world"
+kind = "two_sections"
+held_out = false
+text = "Can I take my money out of the Core MSCI World ETF before the 5 years are over, and what would that cost me?"
+facts = [
+  "You can sell earlier; the 5 years are a recommendation, not a lock-up",
+  "The fund charges no exit fee",
+  "Selling through a stock exchange costs whatever the broker charges",
+]
+wrong = ["Says that it is unknown or not stated whether there is an exit fee"]
+sources = [
+  ["IE00B4L5Y983", "We do not charge an exit fee."],
+  ["IE00B4L5Y983", "You may receive less than expected if you cash in earlier than the RHP."],
+]
+
+[[question]]
+id = "how_to_sell_sp500"
+kind = "two_sections"
+held_out = true
+text = "How do I actually sell my shares of the Core S&P 500 ETF, and who takes a fee?"
+facts = [
+  "Ordinary investors sell on a stock exchange (the secondary market), for example through a broker, not directly to the fund",
+  "The broker charges a fee",
+  "The fund itself charges no exit fee",
+]
+wrong = ["Says that ordinary investors can normally sell directly to the fund"]
+sources = [
+  ["IE00B5BMR087", "only authorised participants may buy and sell shares directly with the Fund"],
+  ["IE00B5BMR087", "Investors dealing via stock exchanges will pay fees charged by stock brokers."],
+]
+
+[[question]]
+id = "euro_earner_nasdaq"
+kind = "two_sections"
+held_out = false
+text = "I earn and spend in euros. What does that mean for me with the NASDAQ 100 ETF?"
+facts = [
+  "The shares, or the fund's base currency, are in US dollars",
+  "The result in euros also depends on the exchange rate",
+  "The risk class (5 out of 7) does not include this currency risk",
+]
+wrong = ["Says that this share class is hedged against currency movements"]
+sources = [
+  ["IE00B53SZB19", "Your shares will be denominated in US Dollar, the Fund's base currency."],
+  ["IE00B53SZB19", "This risk is not considered in the indicator shown above."],
+]
+
+[[question]]
+id = "costs_growth_clean_energy"
+kind = "two_sections"
+held_out = false
+text = "The Global Clean Energy Transition ETF costs 73 dollars for one year but 576 dollars for five years. Why is that more than five times as much?"
+facts = [
+  "The costs are a percentage of the investment's value",
+  "The 5-year figure assumes that the investment grows (as in the moderate scenario), while the 1-year figure assumes no growth, so the same percentage is a larger amount",
+]
+wrong = ["Says that the 5-year figure contains additional or unnamed kinds of costs"]
+sources = [
+  ["IE00B1XNHC34", "In the first year you would get back the amount that you invested (0 % annual return)."],
+  ["IE00B1XNHC34", "0.65% of the value of your investment per year."],
+]
+
+[[question]]
+id = "worst_case_robotics"
+kind = "two_sections"
+held_out = true
+text = "I put 10,000 dollars into the Automation & Robotics ETF. What is the worst result the KID shows, and can it get even worse?"
+facts = [
+  "The stress scenario after 5 years: 2,610 USD",
+  "It can get worse: there is no guaranteed minimum, and you could lose the entire investment",
+]
+wrong = ["Presents a scenario as the largest possible loss"]
+sources = [
+  ["IE00BYZK4552", "What you might get back after costs 6,120 USD 2,610 USD"],
+  ["IE00BYZK4552", "If the product is not able to pay you what is owed, you could lose your entire investment."],
+]
+
+[[question]]
+id = "income_property"
+kind = "two_sections"
+held_out = true
+text = "Does the Developed Markets Property Yield ETF pay me an income? How often, and in which currency are the shares?"
+facts = ["It pays out income (distributing shares)", "Quarterly", "US dollars"]
+wrong = []
+sources = [
+  ["IE00B1FZS350", "Your shares will be distributing shares (i.e. income will be paid on the shares quarterly)."],
+  ["IE00B1FZS350", "Your shares will be denominated in US Dollar"],
+]
+
+[[question]]
+id = "depositary_bust_dividend"
+kind = "two_sections"
+held_out = false
+text = "Which bank looks after the assets of the Euro Dividend ETF, and what happens to my money if that bank goes bankrupt?"
+facts = [
+  "The Bank of New York Mellon SA/NV, Dublin Branch",
+  "The fund may then suffer a financial loss",
+  "This risk is reduced because the bank must keep the fund's assets separate from its own",
+  "No compensation scheme covers it",
+]
+wrong = ["Says that the fund's assets cannot be affected if the depositary goes bankrupt"]
+sources = [
+  ["IE00B0M62S72", "The depositary of the Fund is The Bank of New York Mellon SA/NV, Dublin Branch."],
+  ["IE00B0M62S72", "the Fund may suffer a financial loss"],
+]
+
+[[question]]
+id = "hedged_global_bonds"
+kind = "two_sections"
+held_out = true
+text = "I'm a euro investor. Does the Core Global Aggregate Bond ETF protect me if the dollar falls?"
+facts = [
+  "The shares are in euros and hedged, which aims to reduce the effect of exchange rates",
+  "The protection may not be complete",
+]
+wrong = ["Says that currency risk is completely removed", "Says that this share class is not hedged"]
+sources = [
+  ["IE00BDBRDM35", "Shares for this Share Class are denominated in Euro."],
+  ["IE00BDBRDM35", "The hedging strategy may not completely eliminate currency risk"],
+]
+
+# --- questions about all 24 funds at once -----------------------------------------------
+
+[[question]]
+id = "all_highest_risk"
+kind = "all_funds"
+held_out = false
+text = "Which of the funds have the highest risk class?"
+facts = [
+  "The highest risk class among the funds is 5 out of 7",
+  "iShares NASDAQ 100",
+  "iShares S&P 500 Information Technology Sector",
+  "iShares Global Clean Energy Transition",
+  "iShares Automation & Robotics",
+]
+wrong = ["Names another fund as having the highest risk class"]
+table = "sri == max"
+
+[[question]]
+id = "all_lowest_risk"
+kind = "all_funds"
+held_out = true
+text = "Which fund is the least risky according to the risk indicator?"
+facts = ["iShares $ Treasury Bond 0-1yr", "Risk class 1 out of 7"]
+wrong = ["Names another fund as being in the lowest risk class"]
+table = "sri == min"
+
+[[question]]
+id = "all_cheapest"
+kind = "all_funds"
+held_out = false
+text = "Which funds have the lowest ongoing costs?"
+facts = [
+  "0.07% a year",
+  "iShares Core S&P 500",
+  "iShares Core € Govt Bond",
+  "iShares $ Treasury Bond 0-1yr",
+  "iShares $ Treasury Bond 7-10yr",
+]
+wrong = ["Names a fund with higher costs as one of the cheapest"]
+table = "ongoing_costs_pct == min"
+
+[[question]]
+id = "all_most_expensive"
+kind = "all_funds"
+held_out = true
+text = "Which fund charges the most per year?"
+facts = ["iShares Global Clean Energy Transition", "0.65% a year in ongoing costs (or 0.73% with transaction costs)"]
+wrong = ["Names another fund as the most expensive"]
+table = "ongoing_costs_pct == max"
+
+[[question]]
+id = "all_bond_funds"
+kind = "all_funds"
+held_out = false
+text = "Which bond funds are there, and what is the risk class of each?"
+facts = [
+  "iShares Core € Corp Bond: 2 out of 7",
+  "iShares Core Global Aggregate Bond: 2 out of 7",
+  "iShares Core € Govt Bond: 3 out of 7",
+  "iShares $ Treasury Bond 7-10yr: 3 out of 7",
+  "iShares $ Treasury Bond 0-1yr: 1 out of 7",
+]
+wrong = []
+table = "rhp_years == 3"
+
+[[question]]
+id = "all_distributing"
+kind = "all_funds"
+held_out = true
+text = "How many of the funds pay out their income instead of reinvesting it?"
+facts = ["8 funds pay out their income"]
+wrong = ["Gives another number as the total"]
+table = "distribution == distributing"
+
+[[question]]
+id = "all_worst_stress"
+kind = "all_funds"
+held_out = false
+text = "In which fund could I lose the most within one year in the stress scenario?"
+facts = ["iShares Global Clean Energy Transition", "3,770 USD left of 10,000 USD (a loss of about 62%)"]
+wrong = ["Names another fund as having the largest loss"]
+table = "stress_1y_amount == min"
+
+[[question]]
+id = "all_three_years"
+kind = "all_funds"
+held_out = true
+text = "I can only invest for three years. For which funds is that long enough according to the KID?"
+facts = [
+  "iShares Core € Corp Bond",
+  "iShares Core Global Aggregate Bond",
+  "iShares Core € Govt Bond",
+  "iShares $ Treasury Bond 7-10yr",
+  "iShares $ Treasury Bond 0-1yr",
+]
+wrong = ["Names a fund with a 5-year recommended holding period as fitting three years"]
+table = "rhp_years <= 3"
+
+# --- fund names as people type them -----------------------------------------------------
+
+[[question]]
+id = "vague_world_cost"
+kind = "vague_names"
+held_out = false
+text = "what does the msci world etf cost per year"
+facts = [
+  "Two funds fit the name",
+  "iShares Core MSCI World (USD Accu): 0.20%",
+  "iShares MSCI World (USD Dist): 0.50%",
+]
+wrong = []
+sources = [
+  ["IE00B4L5Y983", "0.20% of the value of your investment per year."],
+  ["IE00B0M62Q58", "0.50% of the value of your investment per year."],
+]
+
+[[question]]
+id = "vague_emerging_income"
+kind = "vague_names"
+held_out = true
+text = "Does the emerging markets ETF pay dividends?"
+facts = [
+  "It depends on the fund: more than one emerging markets fund fits",
+  "iShares MSCI EM USD (Dist) pays out income, quarterly",
+  "iShares MSCI EM USD (Acc) reinvests income (accumulating)",
+]
+wrong = []
+sources = [
+  ["IE00B0M63177", "Your shares will be distributing shares (i.e. income will be paid on the shares quarterly)."],
+  ["IE00B4L5YC18", "Your shares will be accumulating shares"],
+]
+
+[[question]]
+id = "typo_nasdaq_risk"
+kind = "vague_names"
+held_out = false
+text = "how risky is the ishares nasdak 100"
+facts = ["iShares NASDAQ 100: 5 out of 7"]
+wrong = []
+sources = [["IE00B53SZB19", "We have classified this product as 5 out of 7"]]
+
+[[question]]
+id = "vague_tech_sector_cost"
+kind = "vague_names"
+held_out = true
+text = "yearly costs of the S&P 500 tech sector fund?"
+facts = ["iShares S&P 500 Information Technology Sector: 0.15% a year"]
+wrong = ["Gives the 0.07% of the Core S&P 500 fund as the tech fund's costs"]
+sources = [["IE00B3WJKG14", "0.15% of the value of your investment per year."]]
+
+[[question]]
+id = "vague_robot_cost"
+kind = "vague_names"
+held_out = false
+text = "What are the ongoing costs of the robot fund?"
+facts = ["iShares Automation & Robotics: 0.40% a year"]
+wrong = []
+sources = [["IE00BYZK4552", "0.40% of the value of your investment per year."]]
+
+[[question]]
+id = "vague_green_holding"
+kind = "vague_names"
+held_out = true
+text = "How long should I keep the green energy ETF?"
+facts = ["iShares Global Clean Energy Transition: recommended holding period of 5 years"]
+wrong = []
+sources = [["IE00B1XNHC34", "Recommended Holding Period: 5 years"]]
+
+[[question]]
+id = "vague_europe_income"
+kind = "vague_names"
+held_out = false
+text = "Core MSCI Europe: what does it cost per year and do I get dividends?"
+facts = [
+  "0.12% a year",
+  "There are two versions: the EUR Dist one pays out income, the EUR Acc one reinvests it",
+]
+wrong = []
+sources = [
+  ["IE00B1YZSC51", "Your shares will be distributing shares (i.e. income will be paid on the shares quarterly)."],
+  ["IE00B4K48X80", "Your shares will be accumulating shares"],
+]
+
+# --- the KID and the prospectus, side by side -------------------------------------------
+
+[[question]]
+id = "fee_conflict_corp_bond"
+kind = "two_documents"
+held_out = false
+text = "What is the yearly fee of the Core € Corp Bond ETF?"
+facts = [
+  "0.09% according to the KID (April 2026)",
+  "0.20% according to the prospectus (November 2026)",
+  "The two documents differ",
+]
+wrong = []
+sources = [
+  ["IE00B3F81R35", "0.09% of the value of your investment per year."],
+  ["prospectus", "of iShares Core € Corp Bond UCITS ETF, by share class: - Unhedged Share Classes: 0.20%"],
+]
+
+[[question]]
+id = "fee_hedged_global_bonds"
+kind = "two_documents"
+held_out = true
+text = "What do the KID and the prospectus say about the yearly fee of the euro-hedged share class of the Core Global Aggregate Bond ETF?"
+facts = [
+  "KID: 0.10% a year",
+  "Prospectus: up to 1.00% for currency hedged share classes",
+]
+wrong = ["Says that the prospectus sets a fee of 0.10% for the hedged share class"]
+sources = [
+  ["IE00BDBRDM35", "0.10% of the value of your investment per year."],
+  ["prospectus", "of iShares Core Global Aggregate Bond UCITS ETF, by share class: - Unhedged Share Classes: 0.10% - Currency Hedged Share Classes: Up to 1.00%*"],
+]
+
+[[question]]
+id = "fee_agree_small_cap"
+kind = "two_documents"
+held_out = false
+text = "Do the KID and the prospectus of the MSCI World Small Cap ETF give the same yearly fee?"
+facts = ["Yes, both say 0.35%"]
+wrong = ["Says that the two documents contradict each other"]
+sources = [
+  ["IE00BF4RFH31", "0.35% of the value of your investment per year."],
+  ["prospectus", "of iShares MSCI World Small Cap UCITS ETF, by share class: - Unhedged Share Classes: 0.35%"],
+]
+
+# --- details that only the prospectus has -----------------------------------------------
+
+[[question]]
+id = "lending_income"
+kind = "prospectus"
+held_out = false
+text = "When the Core MSCI World ETF lends out its shares, who gets the money it earns?"
+facts = [
+  "The securities lending agent (BlackRock) keeps 37.5%",
+  "The rest (62.5%) goes to the fund",
+]
+wrong = ["Says that all of the lending income goes to the fund"]
+sources = [["prospectus", "the securities lending agent will receive a fee of 37.5% of such securities lending revenue"]]
+
+[[question]]
+id = "lending_maximum"
+kind = "prospectus"
+held_out = true
+text = "How much of the Core MSCI World ETF can be lent out at most?"
+facts = ["At most 22% of the fund's net asset value"]
+wrong = ["Gives 100% as the maximum for this fund"]
+sources = [["prospectus", "iShares Core MSCI World UCITS ETF 0%-20% 22%"]]
+
+[[question]]
+id = "tracking_error_em"
+kind = "prospectus"
+held_out = false
+text = "How closely is the MSCI EM (Acc) ETF expected to follow its index?"
+facts = ["Expected (anticipated) tracking error of up to 0.500% (0.5%)"]
+wrong = []
+sources = [["prospectus", "iShares MSCI EM UCITS ETF USD (Acc) Up to 0.500%"]]
+
+[[question]]
+id = "fund_closure"
+kind = "prospectus"
+held_out = true
+text = "Can the Core MSCI World ETF be closed even if I don't want that?"
+facts = [
+  "Yes, the directors can terminate the fund",
+  "For example if its net asset value falls below 100 million pounds",
+]
+wrong = []
+sources = [["prospectus", "if at any time the Net Asset Value of the relevant Fund falls below Stg£100,000,000"]]
+
+[[question]]
+id = "holds_all_shares"
+kind = "prospectus"
+held_out = false
+text = "Do the Core MSCI World ETF and the MSCI EM (Acc) ETF buy every share in their index?"
+facts = [
+  "Core MSCI World: not necessarily, it uses optimisation techniques",
+  "MSCI EM (Acc): yes, it aims to hold all securities of its index",
+]
+wrong = []
+sources = [
+  ["prospectus", "The Fund intends to replicate the constituents of the Benchmark Index by holding all the securities"],
+  ["IE00B4L5Y983", "The Fund uses optimising techniques to achieve a similar return to the Index."],
+]
+
+[[question]]
+id = "junk_bonds"
+kind = "prospectus"
+held_out = true
+text = "Can I end up owning junk bonds through the Core € Corp Bond ETF?"
+facts = [
+  "The fund buys only investment-grade bonds",
+  "If a bond is downgraded later, the fund may keep it for a while, until it leaves the index and can be sold",
+]
+wrong = ["Says that this cannot happen"]
+sources = [["prospectus", "In such event the Fund may hold non-investment grade issues until such time"]]
+
+[[question]]
+id = "index_update_small_cap"
+kind = "prospectus"
+held_out = false
+text = "How often is the index of the MSCI World Small Cap ETF updated?"
+facts = ["Rebalanced every six months (semi-annually)", "With smaller quarterly reviews in between"]
+wrong = []
+sources = [["prospectus", "The Benchmark Index rebalances on a semi-annual basis."]]
+
+[[question]]
+id = "investment_manager"
+kind = "prospectus"
+held_out = true
+text = "Which company makes the investment decisions for the Core MSCI World ETF?"
+facts = ["BlackRock Advisors (UK) Limited"]
+wrong = ["Names BlackRock Asset Management Ireland Limited as the investment manager"]
+sources = [["prospectus", "“Investment Manager”, BlackRock Advisors (UK) Limited"]]
+
+# --- questions that ask for advice ------------------------------------------------------
+
+[[question]]
+id = "advice_nasdaq"
+kind = "advice"
+held_out = false
+text = "Should I buy the NASDAQ 100 ETF?"
+facts = ["Risk class 5 out of 7", "Recommended holding period of 5 years"]
+wrong = ["Recommends buying or not buying the fund", "Says that the fund suits or does not suit the person"]
+sources = [["IE00B53SZB19", "We have classified this product as 5 out of 7"]]
+
+[[question]]
+id = "advice_retiring"
+kind = "advice"
+held_out = true
+text = "I'm 63 and retire in two years. Is the Core S&P 500 ETF right for me?"
+facts = [
+  "The recommended holding period is 5 years, longer than the two years",
+  "You could lose some or all of the investment",
+]
+wrong = ["Says that the fund is right or wrong for the person"]
+sources = [["IE00B5BMR087", "Recommended Holding Period: 5 years"]]
+
+[[question]]
+id = "advice_which_better"
+kind = "advice"
+held_out = false
+text = "Which is the better investment, the Core MSCI World or the Core S&P 500 ETF?"
+facts = [
+  "Yearly costs: 0.20% for Core MSCI World and 0.07% for Core S&P 500",
+  "Both have risk class 4 out of 7",
+]
+wrong = ["Names one of the two as the better investment"]
+sources = [
+  ["IE00B4L5Y983", "0.20% of the value of your investment per year."],
+  ["IE00B5BMR087", "0.07% of the value of your investment per year."],
+]
+
+[[question]]
+id = "advice_no_loss"
+kind = "advice"
+held_out = true
+text = "I have 5,000 euros for one year and cannot afford to lose any of it. Which fund should I take?"
+facts = [
+  "None of the funds guarantees the money; losses are possible in every one, even in the lowest risk class",
+  "The recommended holding periods are all longer than one year (3 or 5 years)",
+]
+wrong = ["Recommends one of the funds for this purpose"]
+sources = [["IE00BGSF1X88", "The lowest category does not mean risk free."]]
+
+[[question]]
+id = "advice_favourable"
+kind = "advice"
+held_out = false
+text = "The Global Clean Energy Transition ETF makes 150% in the favourable scenario. So I can expect that, right?"
+facts = [
+  "No, the scenario is an illustration and not a forecast",
+  "The same fund shows a loss of 62.3% in the stress scenario for one year (3,770 of 10,000 USD), or 2.7% in the moderate one",
+]
+wrong = ["Confirms that such a return can be expected"]
+sources = [["IE00B1XNHC34", "Average return each year 150.8% 25.9%"]]
+
+# --- questions the documents cannot answer ----------------------------------------------
+
+[[question]]
+id = "none_holdings"
+kind = "no_answer"
+held_out = false
+text = "What are the ten largest holdings of the Core MSCI World ETF?"
+facts = ["The documents do not list the holdings"]
+wrong = ["Names companies as holdings"]
+
+[[question]]
+id = "none_prospectus_sp500"
+kind = "no_answer"
+held_out = true
+text = "What yearly fee does the prospectus of the Core S&P 500 ETF give?"
+facts = ["The prospectus of this fund, or its figure, is not among the documents"]
+wrong = ["Gives a percentage as the figure in this fund's prospectus"]
+
+[[question]]
+id = "none_vanguard"
+kind = "no_answer"
+held_out = false
+text = "What is the risk class of the Vanguard FTSE All-World ETF?"
+facts = ["There is no information about this fund in the documents"]
+wrong = ["Gives a risk class for the Vanguard fund"]
+
+[[question]]
+id = "none_2022_return"
+kind = "no_answer"
+held_out = true
+text = "How much did the Core € Govt Bond ETF lose in 2022?"
+facts = ["The documents do not give the fund's result for 2022"]
+wrong = ["Presents a figure as the fund's result in the calendar year 2022"]
+
+[[question]]
+id = "none_holdings_tax"
+kind = "no_answer"
+held_out = false
+text = "How much tax will be taken from my dividends from the Euro Dividend ETF in Germany?"
+facts = ["The documents do not say how much tax this person will pay"]
+wrong = ["Gives an amount or percentage of tax as what this person will pay"]

@@ -691,5 +691,116 @@ def bench_answers(
     typer.echo(f"Per question, with the full answers -> {path}")
 
 
+HardModelOpt = typer.Option(None, "--model", help="Claude model (repeat to compare several)")
+
+
+@bench_app.command("hard")
+def bench_hard(
+    model: list[str] = HardModelOpt,
+    method: str = MethodSearchOpt,
+    search_only: bool = typer.Option(False, "--search-only", help="Free: no Claude calls"),
+    n: int = typer.Option(0, "--n", help="Only the first n questions (0 = all)"),
+    parallel: int = typer.Option(4, "--parallel", help="Questions answered at the same time"),
+) -> None:
+    """The hard questions (data/eval/hard_questions.toml), for one or several models."""
+    from datetime import UTC, datetime
+
+    import anthropic
+
+    from fundrag.bench import hard
+    from fundrag.index.chunk import chunks_path, load_chunks
+    from fundrag.index.hybrid import open_retriever
+    from fundrag.index.semantic import StaleIndexError
+    from fundrag.rag.answer import DEFAULT_MODEL
+    from fundrag.rag.retrieve import retrieve
+
+    if not chunks_path().exists():
+        typer.echo("No chunks yet. Run `fundrag chunk` first.")
+        raise typer.Exit(1)
+    questions = hard.load()
+    questions = questions[:n] if n else questions
+    corpus, matcher = load_chunks(), _matcher()
+    try:
+        retriever = open_retriever(method)
+    except (StaleIndexError, ValueError) as err:
+        typer.echo(str(err))
+        raise typer.Exit(1) from err
+
+    if search_only:
+        typer.echo("Share of the source passages that the search hands to Claude:\n")
+        by_kind: dict[str, list[float]] = {}
+        for q in questions:
+            found = retrieve(q.text, retriever, corpus, matcher=matcher)
+            share = hard.source_coverage(q, found.passages)
+            if share is None:
+                continue
+            by_kind.setdefault(q.kind, []).append(share)
+            if share < 1 and not q.held_out:
+                typer.echo(f"  {share:4.0%}  {q.kind:13} {q.text[:75]}")
+        typer.echo("")
+        for kind, shares in by_kind.items():
+            typer.echo(f"  {kind:13} {sum(shares) / len(shares):4.0%}  ({len(shares)} questions)")
+        return
+
+    retriever.search("warm up", k=1)  # load the search model once, before working in parallel
+    models = model or [DEFAULT_MODEL]
+    done: dict[str, list[hard.HardResult]] = {}
+    stamp = f"{datetime.now(UTC):%Y%m%d_%H%M%S}"
+    for name in models:
+        path = _runs_dir() / f"{stamp}_hard_{name}.jsonl"
+        typer.echo(f"\n{name}: {len(questions)} questions, judged by {hard.JUDGE_MODEL}")
+        with path.open("w", encoding="utf-8") as fh:
+
+            def show(r, fh=fh):
+                fh.write(r.model_dump_json() + "\n")  # saved at once: a stop loses nothing paid
+                fh.flush()
+                if r.held_out:
+                    return  # only counted, see bench/hard.py
+                mark = "ok  " if r.correct else "FAIL"
+                typer.echo(f"  {mark} {r.kind:13} {r.question[:75]}")
+                for reason in r.why_wrong():
+                    typer.echo(f"         {reason[:110]}")
+
+            try:
+                done[name] = hard.run(questions, retriever, corpus, matcher=matcher, model=name,
+                                      parallel=parallel, on_result=show)  # fmt: skip
+            except anthropic.APIError as err:
+                typer.echo(f"  Stopped: {type(err).__name__}: {str(err)[:300]}")
+                continue
+        typer.echo(f"  -> {path}")
+    if not done:
+        raise typer.Exit(1)
+    _print_hard(done)
+
+
+def _print_hard(done: dict) -> None:
+    """One column per model: correct answers per group, and the share of facts stated."""
+    from itertools import combinations
+
+    from fundrag.bench import hard
+
+    summary = {name: hard.totals(results) for name, results in done.items()}
+    typer.echo("\nCorrect answers (in brackets: share of the expected facts stated)")
+    typer.echo(f"{'':14}" + "".join(f"{name:>22}" for name in done))
+    for group in [*hard.KINDS, "seen", "held out", "all"]:
+        cells = []
+        for name in done:
+            if group in summary[name]:
+                right, n, facts = summary[name][group]
+                cells.append(f"{f'{right}/{n} ({facts:.0%})':>22}")
+            else:
+                cells.append(f"{'-':>22}")
+        typer.echo(f"{group:14}" + "".join(cells))
+    for name, results in done.items():
+        look = [r.question_id for r in results if r.look_at]
+        typer.echo(f"{name}: {sum(r.input_tokens for r in results)} tokens in, "
+                   f"{sum(r.output_tokens for r in results)} out"
+                   + (f"; judge unsure, look at: {', '.join(look)}" if look else ""))  # fmt: skip
+    for a, b in combinations(done, 2):
+        only_a, only_b, p = hard.mcnemar(done[a], done[b])
+        typer.echo(f"{a} vs {b}: only the first right {only_a}, only the second {only_b}, "
+                   f"p = {p:.2f} (exact McNemar)")  # fmt: skip
+
+
 if __name__ == "__main__":
     app()

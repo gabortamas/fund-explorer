@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 26 Dec 2026)
+## Current state and next steps (as of 30 Dec 2026)
 
 **Where things stand**
 
@@ -75,7 +75,11 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   that hit the length limit now count as wrong. Answers on the same 40
   questions: 26 -> 40 correct, none cut off (see "After the repair"). The test is now too
   easy to show further progress.
-- **Tests:** 232 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Hard test set (30 Dec):** 44 realistic questions with an answer key, and a scorer that
+  ticks off facts (`fundrag bench hard`). See "The hard test set". The search alone finds
+  38% of the source passages for prospectus questions and 57% for vaguely named funds, so
+  there is room to show progress. **Not yet run with Claude.**
+- **Tests:** 245 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -99,9 +103,10 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   fund"). Those questions are searched across all funds. A question about an index
   ("What is the MSCI World Index?") is taken as one about the funds that track it.
 - Documents can disagree. The prospectus of 30 Nov 2026 gives iShares Core € Corp Bond a
-  fee of 0.20%, its KID of 9 Apr 2026 0.09%, and the prospectus itself refers to the KID
-  for the current fee. Claude is told to report both with their dates. The other 6 funds
-  agree.
+  fee of 0.20%, its KID of 9 Apr 2026 0.09%. The prospectus refers readers to the KID
+  for the current fee, but marks only its "up to 1.00%" rows (hedged share classes) with
+  that note, so the documents do not settle which of the two is in force. Claude is told
+  to report both with their dates. The other 6 funds agree.
 - Two document registers: KIDs in the manifest (one ISIN each), the prospectus in
   `data/documents.jsonl` (with a scope: umbrella "iShares III plc"). To be merged when
   the next document type arrives, giving the manifest the same scope field.
@@ -113,15 +118,9 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **An honest test set** (first review, finding 3): questions the fields cannot answer
-   (derivatives, securities lending, hedging; from the prospectus), vaguer and ambiguous
-   fund names ("the S&P 500 ETF", EM Acc or Dist), documents that disagree (the € Corp
-   Bond fee), questions whose answer sits in two sections (exit fees and dealing for "Can I
-   take my money out early?"), questions about all funds at once, advice-seeking questions; "wrong
-   value" counted apart from "declined"; comparisons checked for the right verdict;
-   citations checked to contain the value; a paired test (McNemar) for differences; the
-   whole KID as context as a second baseline. Then compare the Claude models on it
-   (Sonnet 5.5, Sonnet 5.6, Opus 5.6).
+1. **Run the hard test set** for Sonnet 5.5, Sonnet 5.6 and Opus 5.6 (`fundrag bench hard`),
+   check the judge's ticks by reading the answers, and choose the default model. Still
+   open from the first review: the whole KID as context as a second baseline.
 2. **The agent (step 6)**, measured against those baselines: one tool loop shared with
    the collector agent (budget, run record, fake-client tests), with four tools: find
    funds by text (all candidate share classes, so ambiguity shows), get fields with
@@ -662,6 +661,45 @@ What it shows:
 - **What would fix it:** find the fund, then search inside it with the fund filter,
   once per fund. That is the agent's job (step 6), and these numbers are what it has
   to beat.
+
+### The hard test set (30 Dec)
+
+```bash
+fundrag bench hard --search-only      # free: does the search find the source passages?
+fundrag bench hard                    # Sonnet 5.5; 44 answers + 44 judge calls
+fundrag bench hard --model claude-sonnet-5-5 --model claude-opus-5-6    # compare models
+```
+
+`data/eval/hard_questions.toml` holds 44 questions as people ask them, written by Claude
+Opus 5.6 from the documents:
+
+| Kind | n | Example |
+|---|---|---|
+| two_sections | 8 | "Can I take my money out before the 5 years are over, and what would that cost me?" |
+| all_funds | 8 | "Which funds have the lowest ongoing costs?" |
+| vague_names | 7 | "how risky is the ishares nasdak 100" |
+| two_documents | 3 | "What is the yearly fee of the Core € Corp Bond ETF?" (KID and prospectus differ) |
+| prospectus | 8 | "How much of the Core MSCI World ETF can be lent out at most?" |
+| advice | 5 | "I'm 63 and retire in two years. Is the Core S&P 500 ETF right for me?" |
+| no_answer | 5 | "What are the ten largest holdings?" |
+
+**Answer key.** Each question lists the facts a right answer must state, the mistakes that
+make it wrong, and its sources as exact words. The tests check that those words are in the
+documents, and recalculate the answers about all funds from the fields table.
+
+**Scoring** (`bench/hard.py`). A second Claude call, the judge (Sonnet 5.6 for every run),
+ticks off each fact and mistake and must quote the words it relied on; code checks that the
+quote is really in the answer and names the doubtful cases. Correct = every fact, no
+mistake, valid citations, not cut off. The share of facts stated is shown as partial credit.
+
+**Held-out questions.** For 20 of the 44 the program prints only totals. The assistant is
+improved by looking at the other 24; if only those get better, it was tuned to the
+questions.
+
+Limits: 44 questions separate only large differences (McNemar's test needs at least 6
+questions that differ, all in the same direction, for p < 0.05). Facts, questions and
+judge all come from Claude. The judge is itself a Sonnet, which might favour its own
+family; the fact-by-fact key limits that but does not exclude it.
 
 ## Review of 26 Dec (Claude Opus 5.6)
 
