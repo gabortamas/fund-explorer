@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 30 Dec 2026)
+## Current state and next steps (as of 31 Dec 2026)
 
 **Where things stand**
 
@@ -78,7 +78,9 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 - **Hard test set (30 Dec):** 44 realistic questions with an answer key, and a scorer that
   ticks off facts (`fundrag bench hard`). See "The hard test set". The search alone finds
   38% of the source passages for prospectus questions and 57% for vaguely named funds, so
-  there is room to show progress. **Not yet run with Claude.**
+  there is room to show progress. **First run (31 Dec): 26 of 44 with Sonnet 5.5 and the
+  same 26 with Opus 5.6.** Every failure with known sources is a search failure. Default
+  stays Sonnet 5.5.
 - **Tests:** 245 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
@@ -94,7 +96,7 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   share by default.
 - Several parts still follow iShares wording or websites: the agent's system prompt,
   the list of issuer websites in `collect/verify.py`, the regex field extractor and the
-  chunker's fund-name pattern. Next step 5 makes them issuer-agnostic.
+  chunker's fund-name pattern. Next step 4 makes them issuer-agnostic.
 - Prospectus: only the fee table is read as a table. Other umbrella-wide tables with one
   row per fund still come out as lines of text; the answer step is told to use a value
   only when it is clearly tied to the fund asked about.
@@ -118,21 +120,18 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **Run the hard test set** for Sonnet 5.5, Sonnet 5.6 and Opus 5.6 (`fundrag bench hard`),
-   check the judge's ticks by reading the answers, and choose the default model. Still
-   open from the first review: the whole KID as context as a second baseline.
-2. **The agent (step 6)**, measured against those baselines: one tool loop shared with
+1. **The agent (step 6)**, measured against those baselines: one tool loop shared with
    the collector agent (budget, run record, fake-client tests), with four tools: find
    funds by text (all candidate share classes, so ambiguity shows), get fields with
    document and page (review finding 2: fields with their source), read a section, and
    search (for long documents). Tuned on the prospectus, not on KIDs.
-3. **Past performance documents** (and previous performance scenarios), the first
+2. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
    collector and the manifest more than one document type, with little risk.
-4. **The other 6 prospectuses** (iShares plc: 5 funds, iShares II, IV and VII: 3 each,
+3. **The other 6 prospectuses** (iShares plc: 5 funds, iShares II, IV and VII: 3 each,
    iShares V: 2, iShares VI: 1), once the first one works.
-5. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
+4. **Factsheets, a second issuer (Vanguard) and the Claude extractor, together**: all
    three are about variety between issuers. Factsheets also come out monthly, so they
    need a refresh and a history of values (the first real job for a scheduler).
    Every component stays issuer-agnostic: one
@@ -153,12 +152,12 @@ compare and understand funds, with every fact traceable to its KID (see "Product
      guard either one.
    - **Chunker:** take the fund name from the universe CSV or the extracted fields, not
      from the iShares phrase `(the "Fund")`.
-6. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
+5. **Collector, later:** a fair re-run of the 3-fund evaluation; a "newest version"
    check (the agent accepts the first valid KID it finds, not necessarily the newest);
    a cheap rule before the agent once the corpus covers hundreds of funds.
-7. **The web product** (see "Product"), once step 4 answers questions: the screener
+6. **The web product** (see "Product"), once step 4 answers questions: the screener
    fields in the REST API, then a web front end that calls the API.
-8. **Infrastructure, only if the product needs it:** a hosting service that runs the
+7. **Infrastructure, only if the product needs it:** a hosting service that runs the
    `Dockerfile`; MinIO, Airflow and Kubernetes are parked.
 
 ## Product (target)
@@ -274,9 +273,9 @@ the same chunking and search as before. The manifest's `doc_type` already record
 | Source | What it adds beyond the KID | Use in the product | When |
 |---|---|---|---|
 | PRIIPs KID | risk class, holding period, scenarios, costs | everything so far | now |
-| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 3 |
-| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | iShares III plc added 10 Dec; others: next step 4 |
-| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 5 |
+| Past performance and previous scenarios | up to 10 years of yearly returns against the benchmark; earlier forecasts against what happened | compare screen | next step 2 |
+| Prospectus and fund supplements | full investment policy, derivatives, securities lending, all risks, maximum fees | "ask" screen, detailed questions | iShares III plc added 10 Dec; others: next step 3 |
+| Factsheet (monthly) | fund size, launch date, top holdings, country and sector weights, replication, tickers | screener filters, compare | next step 4 |
 | Holdings files (ETFs, often daily CSV) | every security and its weight | overlap between funds (a calculation on the holdings tables) | later |
 | SFDR annexes (Article 8/9 templates) | Article 6/8/9 class, sustainability characteristics | ESG filter and questions | later |
 | EMT / EET data templates (FinDatEx) | costs and the issuer's own **target market**; ESG data, machine-readable | "my situation" screen, without advice | later |
@@ -696,6 +695,34 @@ mistake, valid citations, not cut off. The share of facts stated is shown as par
 improved by looking at the other 24; if only those get better, it was tuned to the
 questions.
 
+**First run (31 Dec, hybrid search):**
+
+| | Sonnet 5.5 | Opus 5.6 |
+|---|---|---|
+| two_sections | 7/8 | 7/8 |
+| all_funds | 3/8 | 3/8 |
+| vague_names | 4/7 | 4/7 |
+| two_documents | 2/3 | 2/3 |
+| prospectus | 3/8 | 3/8 |
+| advice | 2/5 | 2/5 |
+| no_answer | 5/5 | 5/5 |
+| **all** | **26/44** | **26/44** |
+
+Both models got the same 26 right. What decides is whether the search found the sources:
+
+| Sources among the passages (31 questions with quoted sources) | Correct, either model |
+|---|---|
+| all of them | 18 of 18 |
+| some or none | 0 of 13 |
+
+So the model is not the bottleneck, the search is. In the visible failures, both
+models said openly what was missing instead of inventing it. Opus wrote 24% fewer tokens (29,502 against 38,862) and
+cost about 3 US cents per question. Judge: compared with the
+main part (about the first 1,400 characters) of the 24 visible answers of both models; no verdict on correct or wrong was changed, but in two cases it ticked nearly
+equal answers differently, so trust "correct" more than the share of facts. One visible
+"correct" was partly luck: for the highest risk class the search happened to find the
+right group of funds.
+
 Limits: 44 questions separate only large differences (McNemar's test needs at least 6
 questions that differ, all in the same direction, for p < 0.05). Facts, questions and
 judge all come from Claude. The judge is itself a Sonnet, which might favour its own
@@ -777,6 +804,9 @@ right, but the automatic score misses three weaknesses:
 - **A wrong explanation next to right numbers.** For Global Clean Energy it says the
   5-year costs "also include costs other than the ongoing costs". They do not: the KID
   applies the yearly rate to an investment that grows. Checking values cannot catch this.
+  (Corrected 31 Dec: growth explains only about 460 of the 576 USD. The rest is probably
+  the return missed on the money taken out as costs: 10.0% a year before costs against
+  9.2% after comes to about 565 USD. Opus 5.6 worked this out in the hard test.)
 
 ## The REST API
 
