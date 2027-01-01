@@ -233,6 +233,7 @@ class HardResult(BaseModel):
     correct: bool
     input_tokens: int
     output_tokens: int
+    steps: list[str] = []  # the agent's tool calls, in order; empty for the simple version
 
     @property
     def fact_share(self) -> float:
@@ -270,6 +271,7 @@ def score(q: HardQuestion, a: Answer, verdict: Verdict | None) -> HardResult:
         answer=a.text, verdict=verdict, citations_ok=citations, cut_off=a.cut_off,
         coverage=source_coverage(q, a.passages), correct=right and citations and not a.cut_off,
         input_tokens=a.input_tokens, output_tokens=a.output_tokens,
+        steps=[s.text for s in getattr(a, "steps", []) if s.kind in ("tool", "error")],
     )  # fmt: skip
 
 
@@ -282,14 +284,19 @@ def run(
     model: str,
     client: anthropic.Anthropic | None = None,
     parallel: int = 4,
+    answer: Callable[[str], Answer] | None = None,
     on_result: Callable[[HardResult], None] | None = None,
 ) -> list[HardResult]:
     """Answer and judge every question, a few at a time (most of the time is waiting for
-    Claude). Results come back in the order of the questions."""
+    Claude). Results come back in the order of the questions. `answer` replaces the simple
+    version by another way of answering, such as the agent."""
     client = client or anthropic.Anthropic()
 
     def one(q: HardQuestion) -> HardResult:
-        a = ask(q.text, retriever, corpus=corpus, matcher=matcher, client=client, model=model)
+        if answer:
+            a = answer(q.text)
+        else:
+            a = ask(q.text, retriever, corpus=corpus, matcher=matcher, client=client, model=model)
         return score(q, a, judge(q, a.text, client))
 
     results = []

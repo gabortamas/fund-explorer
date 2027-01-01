@@ -449,6 +449,78 @@ def _matcher():
     return FundMatcher(fund_table.Funds.load())
 
 
+def _toolboxes(method: str):
+    """Returns a function that makes a new, empty toolbox for the answering agent."""
+    from fundrag import funds as fund_table
+    from fundrag.bench.questions import load_fields
+    from fundrag.collect.universe import load_universe
+    from fundrag.index.chunk import chunks_path, load_chunks
+    from fundrag.index.hybrid import open_retriever
+    from fundrag.index.semantic import StaleIndexError
+    from fundrag.rag.tools import Toolbox
+
+    if not chunks_path().exists():
+        typer.echo("No chunks yet. Run `fundrag chunk` first.")
+        raise typer.Exit(1)
+    if not (config.PROCESSED_DIR / "fields" / "rules.csv").exists():
+        typer.echo("No fields table yet. Run `fundrag extract` first.")
+        raise typer.Exit(1)
+    try:
+        retriever = open_retriever(method)
+    except (StaleIndexError, ValueError) as err:
+        typer.echo(str(err))
+        raise typer.Exit(1) from err
+    matcher, corpus, fields = _matcher(), load_chunks(), load_fields()
+    funds = fund_table.Funds.load()
+    kinds = {p.isin: p.asset_class for p in load_universe(config.DEFAULT_UNIVERSE)}
+    return lambda: Toolbox(funds, fields, corpus, retriever, matcher, kinds)
+
+
+@app.command()
+def agent(
+    question: str = typer.Argument(..., help="The question, in quotes"),
+    method: str = MethodSearchOpt,
+    model: str = typer.Option(None, "--model", help="Claude model (default: Sonnet)"),
+    full: bool = typer.Option(False, "--full", help="Print the tool results in full"),
+) -> None:
+    """Answer a question with the agent: Claude chooses its tools, and you can watch."""
+    from fundrag.rag.agent import DEFAULT_MODEL, ask_agent
+    from fundrag.rag.answer import save_answer
+
+    signs = {"think": "Claude:", "tool": "-> uses", "result": "<- gets", "error": "<- ERROR"}
+
+    def show(step) -> None:
+        text = step.text
+        if step.kind in ("result", "error") and not full:
+            first = text.strip().splitlines()[0]
+            text = f"{first[:150]}  ({len(text):,} characters)"
+        typer.echo(f"{signs[step.kind]} {text}")
+
+    toolbox = _toolboxes(method)()
+    answer = ask_agent(question, toolbox, model=model or DEFAULT_MODEL, on_step=show)
+    typer.echo(f"\n{answer.text}\n")
+    if answer.cut_off:
+        typer.echo("Warning: the answer hit the length limit and is not complete.\n")
+    typer.echo("Sources cited:")
+    for p in answer.passages:
+        if p.n not in answer.cited:
+            continue
+        if p.chunks[0].doc_type == "kid_fields":  # a look-up: show its rows, with KID and page
+            typer.echo(f"  [{p.n}] Values from the KIDs:")
+            rows = p.text.splitlines()
+            for row in rows[:8]:
+                typer.echo(f"        {row}")
+            if len(rows) > 8:
+                typer.echo(f"        ... and {len(rows) - 8} more rows")
+        else:
+            typer.echo(f"  [{p.n}] {p.section_title}: {p.source}")
+    if answer.unknown_citations:
+        typer.echo(f"Warning: cites sources that do not exist: {answer.unknown_citations}")
+    path = save_answer(answer)
+    typer.echo(f"\n{answer.rounds} rounds, {answer.model}, "
+               f"{answer.input_tokens} + {answer.output_tokens} tokens -> {path}")  # fmt: skip
+
+
 @app.command()
 def ask(
     question: str = typer.Argument(..., help='The question, in quotes'),
@@ -701,6 +773,7 @@ def bench_hard(
     search_only: bool = typer.Option(False, "--search-only", help="Free: no Claude calls"),
     n: int = typer.Option(0, "--n", help="Only the first n questions (0 = all)"),
     parallel: int = typer.Option(4, "--parallel", help="Questions answered at the same time"),
+    agent: bool = typer.Option(False, "--agent", help="Answer with the agent"),
 ) -> None:
     """The hard questions (data/eval/hard_questions.toml), for one or several models."""
     from datetime import UTC, datetime
@@ -711,6 +784,7 @@ def bench_hard(
     from fundrag.index.chunk import chunks_path, load_chunks
     from fundrag.index.hybrid import open_retriever
     from fundrag.index.semantic import StaleIndexError
+    from fundrag.rag.agent import ask_agent
     from fundrag.rag.answer import DEFAULT_MODEL
     from fundrag.rag.retrieve import retrieve
 
@@ -746,8 +820,19 @@ def bench_hard(
     models = model or [DEFAULT_MODEL]
     done: dict[str, list[hard.HardResult]] = {}
     stamp = f"{datetime.now(UTC):%Y%m%d_%H%M%S}"
-    for name in models:
-        path = _runs_dir() / f"{stamp}_hard_{name}.jsonl"
+    new_toolbox = _toolboxes(method) if agent else None
+    client = anthropic.Anthropic() if agent else None
+    for model_name in models:
+        name, answer = model_name, None
+        if agent:
+            name = f"agent {model_name}"
+            if before := _latest_hard_run(model_name, questions):
+                done[model_name] = before  # shown next to the agent, without asking again
+
+            def answer(question, model_name=model_name):
+                return ask_agent(question, new_toolbox(), client=client, model=model_name)
+
+        path = _runs_dir() / f"{stamp}_hard_{name.replace(' ', '_')}.jsonl"
         typer.echo(f"\n{name}: {len(questions)} questions, judged by {hard.JUDGE_MODEL}")
         with path.open("w", encoding="utf-8") as fh:
 
@@ -762,8 +847,9 @@ def bench_hard(
                     typer.echo(f"         {reason[:110]}")
 
             try:
-                done[name] = hard.run(questions, retriever, corpus, matcher=matcher, model=name,
-                                      parallel=parallel, on_result=show)  # fmt: skip
+                done[name] = hard.run(questions, retriever, corpus, matcher=matcher,
+                                      model=model_name, answer=answer, parallel=parallel,
+                                      on_result=show)  # fmt: skip
             except anthropic.APIError as err:
                 typer.echo(f"  Stopped: {type(err).__name__}: {str(err)[:300]}")
                 continue
@@ -771,6 +857,19 @@ def bench_hard(
     if not done:
         raise typer.Exit(1)
     _print_hard(done)
+
+
+def _latest_hard_run(model: str, questions: list) -> list | None:
+    """The newest run of the simple version with this model over the same questions."""
+    from fundrag.bench import hard
+
+    wanted = {q.id for q in questions}
+    for path in sorted(_runs_dir().glob(f"*_hard_{model}.jsonl"), reverse=True):
+        results = [r for r in hard.load_run(path) if r.question_id in wanted]
+        if {r.question_id for r in results} == wanted:
+            typer.echo(f"Compared with the simple version: {path.name}")
+            return results
+    return None
 
 
 def _print_hard(done: dict) -> None:
@@ -781,15 +880,15 @@ def _print_hard(done: dict) -> None:
 
     summary = {name: hard.totals(results) for name, results in done.items()}
     typer.echo("\nCorrect answers (in brackets: share of the expected facts stated)")
-    typer.echo(f"{'':14}" + "".join(f"{name:>22}" for name in done))
+    typer.echo(f"{'':14}" + "".join(f"{name:>26}" for name in done))
     for group in [*hard.KINDS, "seen", "held out", "all"]:
         cells = []
         for name in done:
             if group in summary[name]:
                 right, n, facts = summary[name][group]
-                cells.append(f"{f'{right}/{n} ({facts:.0%})':>22}")
+                cells.append(f"{f'{right}/{n} ({facts:.0%})':>26}")
             else:
-                cells.append(f"{'-':>22}")
+                cells.append(f"{'-':>26}")
         typer.echo(f"{group:14}" + "".join(cells))
     for name, results in done.items():
         look = [r.question_id for r in results if r.look_at]

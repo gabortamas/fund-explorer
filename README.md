@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 31 Dec 2026)
+## Current state and next steps (as of 1 Jan 2027)
 
 **Where things stand**
 
@@ -81,7 +81,11 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   there is room to show progress. **First run (31 Dec): 26 of 44 with Sonnet 5.5 and the
   same 26 with Opus 5.6.** Every failure with known sources is a search failure. Default
   stays Sonnet 5.5.
-- **Tests:** 245 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Answering agent built (1 Jan):** `fundrag agent "..."`. Claude chooses among four
+  tools, sees the results and decides again. See "Step 6: the answering agent". **42 of 44 on
+  the hard questions, simple version 26** (held out: 18 of 20 against 11); see "First run
+  of the agent".
+- **Tests:** 260 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -120,11 +124,9 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **The agent (step 6)**, measured against those baselines: one tool loop shared with
-   the collector agent (budget, run record, fake-client tests), with four tools: find
-   funds by text (all candidate share classes, so ambiguity shows), get fields with
-   document and page (review finding 2: fields with their source), read a section, and
-   search (for long documents). Tuned on the prospectus, not on KIDs.
+1. **Decide with Tamas:** a simple website with the 24 funds first (Claude's
+   recommendation), or more documents first. Either way the hard test needs new, harder
+   questions before the agent is changed much: 24 of 24 visible ones are right.
 2. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
@@ -727,6 +729,81 @@ Limits: 44 questions separate only large differences (McNemar's test needs at le
 questions that differ, all in the same direction, for p < 0.05). Facts, questions and
 judge all come from Claude. The judge is itself a Sonnet, which might favour its own
 family; the fact-by-fact key limits that but does not exclude it.
+
+## Step 6: the answering agent
+
+```bash
+fundrag agent "Can I leave the Core MSCI World ETF early, and what does it cost?"
+fundrag agent "..." --full          # also print what each tool returned
+fundrag bench hard --agent          # the hard questions, next to the simple version
+```
+
+The simple version searches once and answers. The agent is a loop (`rag/agent.py`): send
+Claude the question, the tools and everything so far; if it asks for tools, run them and
+add the results; repeat until it answers, at most 8 rounds. In the last round the tools
+are taken away, so it must answer.
+
+| Tool (`rag/tools.py`, plain code) | For | Built on |
+|---|---|---|
+| `find_funds` | names as people type them; returns every fund that fits, and names the words that fit none | fund list, name matcher of step 4 |
+| `look_up_fields` | exact values; filter, sort and compare all funds | fields table of step 3 |
+| `read_section` | one whole section with its sub-sections; long ones in parts | chunks |
+| `search` | explanations and details, in the KID, the prospectus or both | hybrid search of step 4 |
+
+Design decisions:
+
+- **One numbering** for all passages and tables over all calls, so citations are checked
+  as before. Table rows carry their KID's date and page.
+- **Mistakes come back as messages** ("Unknown section ..., did you mean ..."), so Claude
+  can correct itself.
+- **Code does what must not depend on luck:** `look_up_fields` compares the KID's fee with
+  the prospectus's every time and points out a difference (up to 4 funds per call).
+- **Passages say where they stand** ("part 4 of 4"), so that Claude can read on when a
+  table breaks off.
+- **Cost:** the conversation is sent again in every round. Prompt caching makes the
+  repeated part much cheaper. Every step is saved in `data/rag_runs/`.
+
+The collector agent keeps its own loop: it also uses Anthropic's web tools and stops as
+soon as a document is accepted. The two are short enough to read side by side.
+
+Limits: the tools were designed after reading the failures of the visible hard questions,
+so look at the held-out score for an honest measure. `asset_class` comes from our fund
+list, not from the documents. A wrong value in the fields table would be repeated with
+confidence.
+
+### First run of the agent (1 Jan)
+
+`fundrag bench hard --agent`, Sonnet 5.5, the same 44 questions:
+
+| | simple | agent |
+|---|---|---|
+| two_sections | 7/8 | 8/8 |
+| all_funds | 3/8 | 8/8 |
+| vague_names | 4/7 | 6/7 |
+| two_documents | 2/3 | 3/3 |
+| prospectus | 3/8 | 8/8 |
+| advice | 2/5 | 4/5 |
+| no_answer | 5/5 | 5/5 |
+| visible (24) | 15 | 24 |
+| held out (20) | 11 | 18 |
+| **all (44)** | **26** | **42** |
+
+16 questions improved, none got worse (exact McNemar: p = 0.00003). The price: 3.3 times
+the input tokens (14,000 per question on average, at most 44,000), partly from the cache;
+answers are 21% shorter. On average 2.4 tool calls per question: find_funds 39,
+look_up_fields 30, search 25, read_section 13.
+
+Claude Opus 5.6 read the 24 visible answers and agrees with every verdict. Weaknesses the
+score does not show:
+
+- Four answers gave money amounts without being sure of the example amount or currency.
+  Repaired: `look_up_fields` now always adds both (not measured again).
+- At least two answers contain a sentence from Claude's own knowledge, without a source
+  (e.g. that costs are already included in the fund's price). True, but against the rules.
+- The two failures are held-out questions. They were not read, on purpose.
+
+With 18 of 20 held out, the true rate could still be anywhere from about 70% to 97% (95%
+interval), for questions of this kind.
 
 ## Review of 26 Dec (Claude Opus 5.6)
 
