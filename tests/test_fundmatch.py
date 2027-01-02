@@ -77,3 +77,40 @@ def test_no_fund_named(question):
 def test_the_same_fund_named_twice_counts_once():
     match = MATCHER.match("Core MSCI World: what does Core MSCI World cost?")
     assert len(match.mentions) == 1 and match.rest == ": what does cost?"
+
+
+# --- several providers ---------------------------------------------------------------------
+
+
+def other(isin: str, issuer: str, fund: str, share_class: str) -> ShareClass:
+    return ShareClass(isin=isin, fund=fund, share_class=share_class, umbrella="", issuer=issuer,
+                      source_doc_id=isin)  # fmt: skip
+
+
+INVESCO, ALL_WORLD, DAX = "IE00B3YCGJ38", "IE00BK5BQT80", "LU0274211480"
+WORLD_SWAP, DIVIDEND = "LU1681043599", "IE00B6YX5D40"
+SEVERAL = FundMatcher(Funds([
+    *MATCHER.funds.rows,
+    other(INVESCO, "Invesco", "Invesco S&P 500 UCITS ETF", "Acc"),
+    other(ALL_WORLD, "Vanguard", "Vanguard FTSE All-World UCITS ETF", "USD Accumulating"),
+    other(DAX, "Xtrackers", "Xtrackers DAX UCITS ETF", "1C"),
+    other(WORLD_SWAP, "Amundi", "Amundi MSCI World Swap UCITS ETF", "EUR Acc"),
+    other(DIVIDEND, "State Street", "State Street SPDR S&P U.S. Dividend Aristocrats UCITS ETF",
+          "Dist"),
+]))  # fmt: skip
+
+
+@pytest.mark.parametrize(("question", "isins"), [
+    ("Is the S&P 500 ETF risky?", [[SP500, INVESCO]]),  # both providers have one
+    ("Is the Invesco S&P 500 ETF risky?", [[INVESCO]]),  # the provider decides
+    ("iShares or Invesco S&P 500?", [[SP500, INVESCO]]),
+    ("Vanguard S&P 500 costs", []),  # not in the collection: no other provider's fund instead
+    ("Vanguard All-World fee", [[ALL_WORLD]]),
+    ("Xtrackers DAX", [[DAX]]),
+    ("How has the DAX done?", []),  # the index, not a fund
+    ("costs of SPDR US Dividend Aristocrats", [[DIVIDEND]]),
+    ("MSCI World dist", [[WORLD]]),
+    ("MSCI World costs", [[CORE_WORLD, WORLD, WORLD_SWAP]]),  # the same index, with a swap
+])  # fmt: skip
+def test_names_with_several_providers(question, isins):
+    assert [m.isins for m in SEVERAL.match(question).mentions] == isins

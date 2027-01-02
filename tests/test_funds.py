@@ -105,8 +105,9 @@ REAL = F.funds_path().exists()
 
 
 @pytest.mark.skipif(not REAL, reason="run `fundrag funds` first")
-def test_real_table_has_24_share_classes_in_7_umbrellas():
+def test_real_table_names_everything():
     table = F.Funds.load()
-    assert len(table.rows) == 24
-    assert len(table.umbrellas()) == 7
-    assert all(r.umbrella and r.share_class for r in table.rows)
+    assert all(r.umbrella and r.share_class for r in table.rows)  # of every provider
+    ishares = table.only(set(table.isins("issuer", "iShares")))
+    assert len(ishares.rows) == 24
+    assert len(ishares.umbrellas()) == 7

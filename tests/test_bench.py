@@ -233,6 +233,7 @@ REAL = (config.PROCESSED_DIR / "fields" / "rules.csv").exists()
 
 @pytest.mark.skipif(not REAL, reason="run `fundrag extract` first")
 def test_real_fields_give_218_questions():
+    from fundrag.cli import _test_funds
     from fundrag.index.chunk import chunks_path, load_chunks
 
     if not chunks_path().exists():
@@ -241,4 +242,6 @@ def test_real_fields_give_218_questions():
     for c in load_chunks():
         if c.scope == "share_class":
             names.setdefault(c.isins[0], c.fund_name)
-    assert len(bq.generate(bq.load_fields(), names)) == 218
+    only = _test_funds()  # the questions stay with the funds they were written for
+    fields = {i: v for i, v in bq.load_fields().items() if i in only}
+    assert len(bq.generate(fields, names)) == 218

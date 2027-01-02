@@ -11,7 +11,8 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Where things stand**
 
-- **Corpus:** 24 iShares funds in `data/universe/ishares_v1.csv`, all 24 with a clean
+- **Corpus:** 42 funds of 7 providers: 18 in `data/universe/variety_v1.csv` (since 2 Jan,
+  see "Variety test") and 24 iShares funds in `data/universe/ishares_v1.csv`, all 24 with a clean
   English PRIIPs KID, parsed into 17 sections each. 3 were collected by hand, 21 by the
   collector agent. KID dates range from 2026-04-09 to 2026-09-21.
 - **Collector agent (step 10, moved to the front):** works. On 22-24 Nov it found all
@@ -96,7 +97,7 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   providers. Second run: 13 of 13, 11 of them without the agent.
 - **Reading other providers repaired (2 Jan):** parser, field rules and names now work for
   all 7 providers; 97% of the values right on 12 KIDs not seen before. See "Variety test".
-- **Tests:** 321 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Tests:** 358 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -109,11 +110,10 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   containers) must use Postgres.
 - PDFs and parsed files live in local folders, which containers in Kubernetes do not
   share by default.
-- Total costs "at the recommended holding period" cannot be compared between funds with
-  different holding periods (1 day, 30 days, 3, 4 and 5 years). With only iShares this
-  hardly showed; the agent's comparison table must handle it before the 18 funds join.
-- Recognising funds in a question (`index/fundmatch.py`) has not been tried with the new
-  providers' names yet.
+- The simple version (`fundrag ask`) has no comparison table, so nothing warns it about
+  different holding periods. The agent's table does (see "Several providers").
+- Only iShares III has a prospectus. Questions about details that stand only there cannot
+  be answered for the other providers.
 - Prospectus: only the fee table is read as a table. Other umbrella-wide tables with one
   row per fund still come out as lines of text; the answer step is told to use a value
   only when it is clearly tied to the fund asked about.
@@ -140,15 +140,25 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 1. **Agreed on 1 Jan, in this order:**
    - Short code lessons for Tamas in between (one idea, one piece of code, one change to
      try): agent loop, a tool, the instructions, from PDF to table, search, measuring.
-   - **Variety test:** 18 ETFs from 6 other providers (`data/universe/variety_v1.csv`),
-     chosen to differ: Luxembourg and French funds, swaps, leverage, money market, mixed.
-     Collect the KIDs, see what breaks, repair it. Expected to break: the field patterns
-     (`extract/rules.py`), fund and share-class names (`funds.py`). The collector is
-     done (18 of 18) and so is the reading of the documents. Left: let the 18 funds join
-     the assistant. **Do not run `fundrag parse` before that:** the test sets assume 24 funds.
+   - **Variety test:** done on 2 Jan; the 18 funds are part of the assistant. Left: new
+     hard questions over all 42 funds, since the test sets only see the 24 iShares funds.
    - **Automatic ETF list:** plain code reads ESMA's public FIRDS files (every
      instrument on EU venues, ISIN and classification code); the collector agent finds
      the documents. To be tested: whether the classification code picks out the ETFs.
+     Built in the same step, because with hundreds of funds it decides whether collecting
+     is affordable: **the collector learns addresses by itself** (today the patterns in
+     `collect/issuers.py` are typed in by hand after reading the agent's output). Plain
+     code, no AI:
+     - *Patterns per provider:* after the agent succeeds, replace the ISIN in the accepted
+       address with a gap, test the pattern on a second fund of the same provider, and save
+       it to a data file if it works. Drop it when it starts to fail; the agent takes over
+       again. Every document still passes `verify.py`, so a bad pattern costs a failed
+       download, never a wrong document. Of the four addresses the agent found on 2 Jan,
+       this would have learned two (Xtrackers, Invesco), but not Amundi's (contained a
+       date) or State Street's (needs the ticker).
+     - *Last address per fund:* `manifest.jsonl` already stores where each KID came from;
+       `find` should try that address first when a KID is due for renewal. Helps with
+       updates, also for State Street, but not with funds never seen before.
    - **A simple website** after that.
 2. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
@@ -474,8 +484,7 @@ Funds held for less than a year (leveraged: 1 day; overnight rate: 30 days) have
 year" values, and their cost impact is not annual and not comparable, as their KIDs say.
 Those cells stay empty.
 
-**Not done yet:** the 18 funds are not part of the assistant. `fundrag parse` would add them,
-but the test sets assume 24 funds ("which of all funds ...").
+How the 18 funds joined the assistant: see "Several providers" under step 6.
 
 ## Step 2: parsing KIDs into sections
 
@@ -840,6 +849,29 @@ Limits: the tools were designed after reading the failures of the visible hard q
 so look at the held-out score for an honest measure. `asset_class` comes from our fund
 list, not from the documents. A wrong value in the fields table would be repeated with
 confidence.
+
+### Several providers (2 Jan)
+
+With 42 funds of 7 providers, four things had to change:
+
+- **Holding periods.** The recommended holding period now ranges from 1 day to 5 years.
+  "Total costs at the recommended holding period" of 1 EUR after 30 days and 50 USD after
+  5 years say nothing about which fund is cheaper. `look_up_fields` prints such values in
+  one block per holding period, sorts only within a block, and tells Claude which fields
+  can be compared across all funds (the yearly ones). Plain code does this every time.
+- **Names.** "S&P 500" fits funds of three providers. A provider named in the question
+  decides; without one, all are returned. "Vanguard S&P 500" (not in the collection) finds
+  nothing and is told who has one, instead of silently getting another provider's fund.
+  ETFs on the same index count as candidates even if "Swap" is part of their name.
+- **Provider as a field.** `issuer` can be shown and filtered ("the cheapest Vanguard fund").
+- **Chunks.** Tables are never cut in two, and a long paragraph without line ends
+  (Xtrackers) is cut at full stops. The iShares chunks are unchanged.
+
+**The test sets stay with their 24 funds.** `fundrag bench ...` works as if the collection
+held nothing but the iShares funds for which the questions were written (`_test_funds` in
+`cli.py`). Otherwise "the cheapest fund" would have another right answer with every fund
+added, and scores could not be compared over time. On the 262 existing questions, the
+recognised funds and the results of `find_funds` are identical before and after.
 
 ### First run of the agent (1 Jan)
 

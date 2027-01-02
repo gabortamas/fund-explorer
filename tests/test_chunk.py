@@ -8,7 +8,7 @@ from itertools import pairwise
 import pytest
 
 from fundrag import config
-from fundrag.index.chunk import MAX_CHARS, chunk_document, fund_name, split_text
+from fundrag.index.chunk import MAX_CHARS, TABLE_KEYS, chunk_document, fund_name, split_text
 from fundrag.parse.kid import Section
 from fundrag.parse.pipeline import ParsedDocument
 
@@ -92,6 +92,21 @@ def test_long_section_becomes_numbered_parts():
     assert "part 1)" in parts[0].header and f"part {len(parts)})" in parts[-1].header
 
 
+def test_a_paragraph_without_line_ends_is_cut_inside_the_lines():
+    """Xtrackers: sentences never end where a printed line ends."""
+    text = "\n".join(["the index. The fund buys all shares of"] * 100)
+    pieces = split_text(text)
+    assert len(pieces) > 1 and all(len(p) <= MAX_CHARS for p in pieces)
+
+
+def test_a_table_is_never_cut():
+    table = "\n".join(f"Row {n}. 10,000 USD." for n in range(150))
+    section = Section(key="performance_scenarios", level=1, parent=None, title="Performance",
+                      page_start=2, page_end=2, text=table)  # fmt: skip
+    chunks = chunk_document(make_doc([section]))
+    assert len(table) > MAX_CHARS and [c.text for c in chunks] == [table]
+
+
 # --- your real KIDs ----------------------------------------------------------------
 
 KID_DIR = config.PROCESSED_DIR / "kid"
@@ -104,7 +119,7 @@ def test_real_kid_chunks(path):
     doc = ParsedDocument.model_validate_json(path.read_text(encoding="utf-8"))
     chunks = chunk_document(doc)
     assert not fund_name(doc).startswith("Fund with ISIN")  # the name was found
-    assert all(0 < len(c.text) <= MAX_CHARS for c in chunks)
+    assert all(0 < len(c.text) <= MAX_CHARS for c in chunks if c.section_key not in TABLE_KEYS)
     # Tables must never be cut in two: these sections are always exactly one chunk.
     for key in ("performance_scenarios", "costs_over_time", "composition_of_costs"):
         assert sum(c.section_key == key for c in chunks) == 1, key

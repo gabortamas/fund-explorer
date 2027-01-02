@@ -62,19 +62,22 @@ class HybridIndex:
         )
 
 
-def open_retriever(method: str) -> Retriever:
-    """The search the CLI (and later the RAG step) asks for: keyword, meaning or hybrid."""
+def open_retriever(method: str, only: set[str] | None = None) -> Retriever:
+    """The search the CLI (and later the RAG step) asks for: keyword, meaning or hybrid.
+    `only`: as if the collection held nothing but these share classes (for the test sets)."""
     from fundrag.index.chunk import load_chunks
     from fundrag.index.keyword import KeywordIndex
 
     if method not in ("keyword", "meaning", "hybrid"):
         raise ValueError(f"Unknown search method {method!r}: use keyword, meaning or hybrid")
     chunks = load_chunks()
+    keyword = KeywordIndex([c for c in chunks if only is None or only & set(c.isins)])
     if method == "keyword":
-        return KeywordIndex(chunks)
+        return keyword
 
     from fundrag.index.embed import LocalEmbedder
     from fundrag.index.semantic import SemanticIndex
 
     meaning = SemanticIndex.load(LocalEmbedder(), chunks)  # StaleIndexError if not built
-    return meaning if method == "meaning" else HybridIndex(KeywordIndex(chunks), meaning)
+    meaning = meaning if only is None else meaning.only(only)
+    return meaning if method == "meaning" else HybridIndex(keyword, meaning)

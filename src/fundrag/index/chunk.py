@@ -48,8 +48,11 @@ from fundrag.parse.pipeline import ParsedDocument
 CHUNKER_VERSION = "kid-chunks-3"
 MAX_CHARS = 1800  # longest chunk text (header not counted); about 400 words. Just above the
 # performance-scenarios section (up to 1,756 characters), so that table is never cut in two
+# Half a table is worthless, so these are never cut, even if a little longer than that.
+TABLE_KEYS = {"performance_scenarios", "costs_over_time", "composition_of_costs"}
 SKIP_KEYS = {"preamble"}  # just the words "Key Information Document"
 
+_INNER_END = re.compile(r"(?<=[a-z)%]\.)\s+(?=[A-Z])")
 _SENTENCE_END = re.compile(r"[.:;!?)]\s*$")
 
 
@@ -136,6 +139,10 @@ def split_text(text: str, max_chars: int = MAX_CHARS) -> list[str]:
             current = []
     if current:
         sentences.append("\n".join(current))
+    # Xtrackers writes one long paragraph in which no line ends with a full stop. Then cut
+    # at the full stops inside the lines.
+    sentences = [part for s in sentences
+                 for part in (_INNER_END.split(s) if len(s) > max_chars else [s])]  # fmt: skip
 
     pieces: list[list[str]] = [[]]
     for sentence in sentences:
@@ -158,11 +165,12 @@ def chunk_document(doc: ParsedDocument, max_chars: int = MAX_CHARS) -> list[Chun
             continue  # e.g. "What are the risks...?" has no text of its own, only sub-parts
         path = [titles[s.parent], s.title] if s.parent in titles else [s.title]
         title = " > ".join(path)
-        for n, piece in enumerate(split_text(s.text, max_chars)):
+        pieces = [s.text] if s.key in TABLE_KEYS else split_text(s.text, max_chars)
+        for n, piece in enumerate(pieces):
             pages = f"p. {s.page_start}" if s.page_start == s.page_end else (
                 f"pp. {s.page_start}-{s.page_end}"
             )
-            more = f", part {n + 1}" if n or len(s.text) > max_chars else ""
+            more = f", part {n + 1}" if len(pieces) > 1 else ""
             header = f"Fund: {name} (ISIN {doc.isin})\nSection: {title} (KID {pages}{more})"
             chunks.append(Chunk(
                 chunk_id=f"{doc.doc_id}:{s.key}:{n}",

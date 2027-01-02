@@ -113,6 +113,10 @@ class Funds:
         with path.open(encoding="utf-8", newline="") as fh:
             return cls([ShareClass(**row) for row in csv.DictReader(fh)])
 
+    def only(self, isins: set[str]) -> Funds:
+        """The same table with these share classes only."""
+        return Funds([r for r in self.rows if r.isin in isins])
+
     def isins(self, level: Level, name: str) -> list[str]:
         """Every share class (ISIN) under one issuer, umbrella, fund or share class."""
         if level == "share_class":

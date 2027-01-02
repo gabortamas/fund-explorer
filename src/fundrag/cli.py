@@ -438,22 +438,34 @@ def search(
         typer.echo("")
 
 
-def _matcher():
-    """Recognises fund names in a question; needs data/processed/funds.csv."""
+def _test_funds() -> set[str]:
+    """The 24 iShares funds for which the test questions were written. The `bench` commands
+    see nothing but them, however large the collection has become. Otherwise "the cheapest
+    fund" would have another right answer with every fund we add, and a score could not be
+    compared with last month's."""
+    from fundrag.collect.universe import load_universe
+
+    return {p.isin for p in load_universe(config.DEFAULT_UNIVERSE)}
+
+
+def _matcher(only: set[str] | None = None):
+    """Recognises fund names in a question; needs data/universe/funds.csv."""
     from fundrag import funds as fund_table
     from fundrag.index.fundmatch import FundMatcher
 
     if not fund_table.funds_path().exists():
         typer.echo("No fund table yet. Run `fundrag funds` first.")
         raise typer.Exit(1)
-    return FundMatcher(fund_table.Funds.load())
+    funds = fund_table.Funds.load()
+    return FundMatcher(funds if only is None else funds.only(only))
 
 
-def _toolboxes(method: str):
-    """Returns a function that makes a new, empty toolbox for the answering agent."""
+def _toolboxes(method: str, only: set[str] | None = None):
+    """Returns a function that makes a new, empty toolbox for the answering agent.
+    `only`: as if the collection held nothing but these share classes."""
     from fundrag import funds as fund_table
     from fundrag.bench.questions import load_fields
-    from fundrag.collect.universe import load_universe
+    from fundrag.collect.universe import load_all
     from fundrag.index.chunk import chunks_path, load_chunks
     from fundrag.index.hybrid import open_retriever
     from fundrag.index.semantic import StaleIndexError
@@ -466,13 +478,16 @@ def _toolboxes(method: str):
         typer.echo("No fields table yet. Run `fundrag extract` first.")
         raise typer.Exit(1)
     try:
-        retriever = open_retriever(method)
+        retriever = open_retriever(method, only)
     except (StaleIndexError, ValueError) as err:
         typer.echo(str(err))
         raise typer.Exit(1) from err
-    matcher, corpus, fields = _matcher(), load_chunks(), load_fields()
+    matcher, corpus, fields = _matcher(only), load_chunks(), load_fields()
     funds = fund_table.Funds.load()
-    kinds = {p.isin: p.asset_class for p in load_universe(config.DEFAULT_UNIVERSE)}
+    if only is not None:
+        funds = funds.only(only)
+        corpus = [c for c in corpus if only & set(c.isins)]
+    kinds = {p.isin: p.asset_class for p in load_all()}
     return lambda: Toolbox(funds, fields, corpus, retriever, matcher, kinds)
 
 
@@ -636,7 +651,8 @@ def _bench_inputs():
     if not bq.questions_path().exists():
         typer.echo("No test questions yet. Run `fundrag bench questions` first.")
         raise typer.Exit(1)
-    return bq.load(), load_chunks()
+    only = _test_funds()
+    return bq.load(), [c for c in load_chunks() if only & set(c.isins)], only
 
 
 def _runs_dir() -> Path:
@@ -657,7 +673,9 @@ def bench_questions() -> None:
     for c in load_chunks():
         if c.scope == "share_class":
             names.setdefault(c.isins[0], c.fund_name)
-    questions = bq.generate(bq.load_fields(), names)
+    only = _test_funds()
+    fields = {isin: values for isin, values in bq.load_fields().items() if isin in only}
+    questions = bq.generate(fields, names)
     path = bq.save(questions)
     kinds = Counter(q.kind for q in questions)
     typer.echo(f"{len(questions)} questions -> {path}")
@@ -676,11 +694,11 @@ def bench_search(method: list[str] = MethodsOpt) -> None:
     from fundrag.index.semantic import StaleIndexError
     from fundrag.rag.retrieve import retrieve, retrieve_plain
 
-    questions, corpus = _bench_inputs()
-    matcher = _matcher()
+    questions, corpus, only = _bench_inputs()
+    matcher = _matcher(only)
     methods = method or ["keyword", "meaning", "hybrid"]
     try:
-        retrievers = {m: open_retriever(m) for m in methods}
+        retrievers = {m: open_retriever(m, only) for m in methods}
     except (StaleIndexError, ValueError) as err:
         typer.echo(str(err))
         raise typer.Exit(1) from err
@@ -726,11 +744,11 @@ def bench_answers(
     from fundrag.index.hybrid import open_retriever
     from fundrag.index.semantic import StaleIndexError
 
-    questions, corpus = _bench_inputs()
-    matcher = _matcher()
+    questions, corpus, only = _bench_inputs()
+    matcher = _matcher(only)
     chosen = sample(questions, n)
     try:
-        retriever = open_retriever(method)
+        retriever = open_retriever(method, only)
     except (StaleIndexError, ValueError) as err:
         typer.echo(str(err))
         raise typer.Exit(1) from err
@@ -793,9 +811,10 @@ def bench_hard(
         raise typer.Exit(1)
     questions = hard.load()
     questions = questions[:n] if n else questions
-    corpus, matcher = load_chunks(), _matcher()
+    only = _test_funds()
+    corpus, matcher = [c for c in load_chunks() if only & set(c.isins)], _matcher(only)
     try:
-        retriever = open_retriever(method)
+        retriever = open_retriever(method, only)
     except (StaleIndexError, ValueError) as err:
         typer.echo(str(err))
         raise typer.Exit(1) from err
@@ -820,7 +839,7 @@ def bench_hard(
     models = model or [DEFAULT_MODEL]
     done: dict[str, list[hard.HardResult]] = {}
     stamp = f"{datetime.now(UTC):%Y%m%d_%H%M%S}"
-    new_toolbox = _toolboxes(method) if agent else None
+    new_toolbox = _toolboxes(method, only) if agent else None
     client = anthropic.Anthropic() if agent else None
     for model_name in models:
         name, answer = model_name, None

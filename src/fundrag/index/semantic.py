@@ -91,6 +91,11 @@ class SemanticIndex:
             )
         return cls(chunks, np.load(index_dir / "vectors.npy"), embedder)
 
+    def only(self, isins: set[str]) -> SemanticIndex:
+        """The same index without the chunks of other funds; nothing is calculated again."""
+        keep = [i for i, c in enumerate(self.chunks) if isins & set(c.isins)]
+        return SemanticIndex([self.chunks[i] for i in keep], self.vectors[keep], self.embedder)
+
     # --- searching -----------------------------------------------------------------------
 
     def search(self, query: str, k: int = 5, filters: Filters | None = None) -> list[Hit]:

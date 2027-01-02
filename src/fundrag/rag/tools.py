@@ -35,7 +35,7 @@ from fundrag.funds import Funds, ShareClass
 from fundrag.index.base import Filters, Retriever
 from fundrag.index.chunk import Chunk
 from fundrag.index.dedupe import Passage
-from fundrag.index.fundmatch import FundMatcher
+from fundrag.index.fundmatch import FundMatcher, issuer_names, issuers_in
 from fundrag.rag.retrieve import MAX_FUNDS, retrieve
 
 SECTION_LIMIT = 12_000  # characters of a section per call; longer ones come in parts
@@ -55,6 +55,13 @@ _SECTION_OF_FIELD = {
 }  # fmt: skip  (everything else: performance_scenarios)
 
 _FIELDS = [c for c in COLUMNS if c != "isin"]
+_FROM_LIST = ["issuer", "asset_class"]  # not from the documents but from our own fund list
+# Values "at the recommended holding period". 50 USD after 5 years and 1 USD after 30 days
+# say nothing about which fund is cheaper, so they are only compared within one period.
+# (annual_cost_impact_rhp_pct is not here: it is per year, made for comparing.)
+_AT_RHP = {
+    c for c in _FIELDS if c == "total_costs_rhp" or c.endswith(("_rhp_amount", "_rhp_return_pct"))
+}
 _OPERATORS = {
     "=": lambda a, b: a == b, "!=": lambda a, b: a != b,
     "<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
@@ -103,8 +110,10 @@ class Toolbox:
             ", ".join(sorted({r.issuer for r in self.funds.rows})) + "."
         )
         if not rows:
-            return f"No fund fits {text!r}. {everything} Call find_funds with an empty text to " \
-                   "see them all."  # fmt: skip
+            others = self._of_other_providers(text)
+            return (f"No fund fits {text!r}. {everything} "
+                    + (f"Funds of other providers that fit: {others}. " if others else "")
+                    + "Call find_funds with an empty text to see them all.")  # fmt: skip
         lines = [f"{len(rows)} share class(es) " + (f"may fit {text!r}." if text.strip() else
                  "in the collection.") + f" {everything}"]  # fmt: skip
         if unmatched:
@@ -129,18 +138,36 @@ class Toolbox:
         match = self.matcher.match(text)
         rows = dict.fromkeys(i for m in match.mentions for i in m.isins)
         words_of = {r.isin: self._name_words(r) for r in self.funds.rows}
-        if not rows or _words(match.rest):
-            wanted = _words(text)
-            scores = {i: sum(_fits(w, words) for w in wanted) for i, words in words_of.items()}
+        # A provider's name selects, it does not score: "Vanguard NASDAQ 100" must not find
+        # every Vanguard fund.
+        issuers = issuers_in(text, self.funds)
+        its_words = {w for i in issuers for name in issuer_names(i) for w in name}
+        wanted = [w for w in _words(text) if w not in its_words]
+        if issuers and not wanted and not rows:  # only the provider: all its funds
+            return [r for r in self.funds.rows if r.issuer in issuers], []
+        if not rows or [w for w in _words(match.rest) if w not in its_words]:
+            scores = {i: sum(_fits(w, words) for w in wanted) for i, words in words_of.items()
+                      if not issuers or self.funds.by_isin[i].issuer in issuers}  # fmt: skip
             best = max(scores.values(), default=0)
             rows |= dict.fromkeys(i for i, score in scores.items() if best and score == best)
-        unmatched = [w for w in _words(text) if not any(_fits(w, words_of[i]) for i in rows)]
+        unmatched = [w for w in wanted if not any(_fits(w, words_of[i]) for i in rows)]
         return [self.funds.by_isin[i] for i in rows], unmatched
+
+    def _of_other_providers(self, text: str) -> str:
+        """For "Vanguard NASDAQ 100", if Vanguard has none here: who has one?"""
+        its_words = {w for i in issuers_in(text, self.funds) for n in issuer_names(i) for w in n}
+        rest = " ".join(w for w in _words(text) if w not in its_words)
+        if not its_words or not rest:
+            return ""
+        rows, unmatched = self._rows_for(rest)
+        return "" if unmatched else "; ".join(f"{r.name} ({r.isin})" for r in rows[:5])
 
     def _name_words(self, row: ShareClass) -> set[str]:
         index = self.fields.get(row.isin, {}).get("benchmark_index", "")
         kind = self.asset_classes.get(row.isin, "")
-        return set(_words(f"{row.fund} {index} {kind}"))
+        # Without the provider: "shares" in a question would pass for a misspelt "iShares".
+        provider = {w for name in issuer_names(row.issuer) for w in name}
+        return set(_words(f"{row.fund} {index} {kind}")) - provider
 
     # --- tool 2: look up fields -----------------------------------------------------------
 
@@ -152,12 +179,15 @@ class Toolbox:
         columns = list(dict.fromkeys(fields))
         conditions = where or []
         for name in [*columns, *(c.get("field") for c in conditions), *([sort_by] if sort_by else [])]:
-            if name not in _FIELDS and name != "asset_class":
-                raise ToolError(f"Unknown field {name!r}. Fields: {', '.join(_FIELDS)}, asset_class")
+            if name not in (known := _FIELDS + _FROM_LIST):
+                raise ToolError(f"Unknown field {name!r}. Fields: {', '.join(known)}")
         columns += [sort_by] if sort_by and sort_by not in columns else []
         if any(c.endswith("_amount") or c.startswith("total_costs_") for c in columns):
             # "180" means nothing without "of 10,000 USD": always add both.
             columns += [c for c in ("example_amount", "currency") if c not in columns]
+        at_rhp = [c for c in columns if c in _AT_RHP]
+        if at_rhp and "rhp_years" not in columns:
+            columns.append("rhp_years")
         rows = [(r, self._values(r.isin)) for r in self._known(isins)]
         for c in conditions:
             rows = [(r, v) for r, v in rows if self._holds(v.get(c["field"]), c)]
@@ -167,22 +197,39 @@ class Toolbox:
             rows = known + [x for x in rows if x[1].get(sort_by) is None]
         if not rows:
             return f"No share class meets these conditions ({len(self._known(isins))} checked)."
+        # Values at the recommended holding period: one block of rows per period, so that
+        # the table never ranks 30 days against 5 years. Sorting holds within a block.
+        periods = sorted({v.get("rhp_years") or 0 for _, v in rows}) if at_rhp else []
         lines = [" | ".join(["fund", "ISIN", *columns, "source"])]
-        for r, values in rows:
-            shown = ["not stated" if (v := values.get(c)) is None else
-                     f"{v:g}" if isinstance(v, float) else str(v) for c in columns]  # fmt: skip
-            lines.append(" | ".join([r.name, r.isin, *shown, self._source(r.isin, columns)]))
+        for period in periods if len(periods) > 1 else [None]:
+            block = [x for x in rows if period is None or (x[1].get("rhp_years") or 0) == period]
+            if period is not None:
+                lines.append(f"-- recommended holding period: {_duration(period)}; "
+                             f"{len(block)} share class(es) --")  # fmt: skip
+            for r, values in block:
+                shown = [_cell(c, values.get(c)) for c in columns]
+                lines.append(" | ".join([r.name, r.isin, *shown, self._source(r.isin, columns)]))
         n = self._add_table("\n".join(lines), [r.isin for r, _ in rows], columns)
         checked = len(self._known(isins))
         title = f"[{n}] Values read from the KIDs by program code: {len(rows)} of the {checked} "
         out = [title + "share classes checked.", *lines]
         out += [f"{c}: {d}" for c in columns if (d := _meaning(c))]
+        if len(periods) > 1:
+            out.append(
+                f"Attention: {', '.join(at_rhp)} cannot be compared between the blocks, because "
+                "the money is invested for different times. Compare only within a block. To "
+                "compare the costs of all funds use ongoing_costs_pct or "
+                "annual_cost_impact_rhp_pct (per year); for scenarios use the 1y fields."
+            )
+        out += _short_holding([v for _, v in rows], columns)
         if "ongoing_costs_pct" in columns and len(rows) <= MAX_FUNDS:
             out += self._fee_conflicts([r.isin for r, _ in rows])
         return "\n".join(out)
 
     def _values(self, isin: str) -> dict:
-        return self.fields.get(isin, {}) | {"asset_class": self.asset_classes.get(isin)}
+        row = self.funds.by_isin[isin]
+        kind = self.asset_classes.get(isin)
+        return self.fields.get(isin, {}) | {"issuer": row.issuer, "asset_class": kind}
 
     def _holds(self, value, condition: dict) -> bool:
         op, target = condition.get("op", "="), condition.get("value")
@@ -202,7 +249,7 @@ class Toolbox:
     def _source(self, isin: str, columns: list[str]) -> str:
         """Document, date and pages the values stand on, e.g. "KID 2026-09-03, p. 2, 3"."""
         sections = {_SECTION_OF_FIELD.get(c, "performance_scenarios") for c in columns
-                    if c != "asset_class"}  # fmt: skip
+                    if c not in _FROM_LIST}  # fmt: skip
         found = [c for c in self.corpus if c.doc_type == "priips_kid" and c.isins == [isin]
                  and c.section_key in sections]  # fmt: skip
         if not found:
@@ -332,7 +379,40 @@ class Toolbox:
         return n
 
 
-_IGNORED = {"the", "a", "of", "etf", "etfs", "fund", "funds", "ucits", "ishares", "index", "and",
+def _duration(years: float) -> str:
+    """5.0 -> "5 years", 0.0822 -> "30 days"."""
+    if not years:
+        return "not stated"
+    if years >= 1:
+        return f"{years:g} year" + ("s" if years != 1 else "")
+    days = round(years * 365)
+    return f"{days} day" + ("s" if days != 1 else "")
+
+
+def _cell(column: str, value) -> str:
+    if value is None:
+        return "not stated"
+    if column == "rhp_years" and value < 1:
+        return _duration(value)
+    return f"{value:g}" if isinstance(value, float) else str(value)
+
+
+def _short_holding(values: list[dict], columns: list[str]) -> list[str]:
+    """Funds meant to be held for less than a year state other things than the rest."""
+    short = sorted({v["rhp_years"] for v in values if v.get("rhp_years") and v["rhp_years"] < 1})
+    if not short:
+        return []
+    out, periods = [], ", ".join(map(_duration, short))
+    if any("_1y_" in c or c.endswith("_1y") or "cost_impact" in c for c in columns):
+        out.append(f"Funds with a recommended holding period below 1 year ({periods}): their KIDs "
+                   "give no values after 1 year and no annual cost impact.")  # fmt: skip
+    if any(c.endswith("_rhp_return_pct") for c in columns):
+        out.append(f"For a holding period of {periods}, the return is the one for that whole "
+                   "period, not a yearly average, as the amounts show.")  # fmt: skip
+    return out
+
+
+_IGNORED = {"the", "a", "of", "etf", "etfs", "fund", "funds", "ucits", "index", "and",
             "usd", "eur", "acc", "accu", "dist"}  # fmt: skip
 
 
@@ -371,7 +451,7 @@ def _who(chunks: list[Chunk]) -> str:
 
 def _meaning(column: str) -> str:
     """What a field means, for Claude: the description in extract/schema.py, or a rule."""
-    if column == "asset_class":
+    if column in _FROM_LIST:
         return "from our own fund list, not from the documents"
     described = KidFields.model_fields[column].description
     if described:
@@ -379,6 +459,8 @@ def _meaning(column: str) -> str:
     if column.endswith(("_1y_amount", "_rhp_amount")):
         period = "1 year" if "_1y_" in column else "the recommended holding period"
         return f"money left of example_amount (usually 10000) after {period}, in the fund's currency"
+    if column.startswith("annual_cost_impact"):
+        return "percent of return lost to all costs per year"
     if column.endswith("_rhp_return_pct"):
         return "average return per year in percent over the recommended holding period"
     return ""
@@ -396,7 +478,7 @@ def tool_definitions(corpus: list[Chunk]) -> list[dict]:
         return ", ".join(dict.fromkeys(keys))
 
     isins = {"type": "array", "items": {"type": "string"}}
-    a_field = {"type": "string", "enum": [*_FIELDS, "asset_class"]}
+    a_field = {"type": "string", "enum": [*_FIELDS, *_FROM_LIST]}
     return [
         {
             "name": "find_funds",
@@ -418,11 +500,14 @@ def tool_definitions(corpus: list[Chunk]) -> list[dict]:
             "description": (
                 "Exact values from the KIDs of ALL funds as a table, which you can filter and "
                 "sort: risk class (sri), recommended holding period (rhp_years), costs, "
-                "scenario amounts and returns, currency, distribution policy, index. The only "
+                "scenario amounts and returns, currency, distribution policy, index, provider "
+                "(issuer). The only "
                 "reliable way to answer 'which fund is the cheapest / riskiest / ...', to count "
                 "funds or to compare them; a text search sees only a few funds. Leave isins out "
                 "to cover all funds. 1y = exit after one year, rhp = after the recommended "
-                "holding period. ongoing_costs_pct is the yearly fee without transaction costs."
+                "holding period, which differs between funds from 1 day to several years: to "
+                "compare funds use yearly or 1y fields. "
+                "ongoing_costs_pct is the yearly fee without transaction costs."
             ),
             "input_schema": {
                 "type": "object",

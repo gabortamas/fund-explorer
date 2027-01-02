@@ -190,9 +190,12 @@ def test_every_source_quote_is_in_the_documents():
 @pytest.mark.skipif(not FIELDS.exists(), reason="run `fundrag extract` first")
 def test_answers_about_all_funds_match_the_fields_table():
     from fundrag.bench.questions import load_fields
+    from fundrag.cli import _test_funds
     from fundrag.funds import Funds
 
-    fields, names = load_fields(), {r.isin: r.fund for r in Funds.load().rows}
+    only = _test_funds()
+    fields = {i: f for i, f in load_fields().items() if i in only}
+    names = {r.isin: r.fund for r in Funds.load().only(only).rows}
     for q in hard.load():
         if not q.table:
             continue

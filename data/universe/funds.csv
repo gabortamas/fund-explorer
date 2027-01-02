@@ -1,4 +1,22 @@
 isin,share_class,fund,umbrella,issuer,source_doc_id
+LU0908500753,Acc,Amundi Core STOXX Europe 600 UCITS ETF,Amundi Index Solutions,Amundi,fa232ecdcd701959
+LU1681043599,EUR Acc,Amundi MSCI World Swap UCITS ETF,Amundi Index Solutions,Amundi,6fe918a8d1888899
+FR0010342592,Acc,Amundi Nasdaq-100 Daily (2x) Leveraged UCITS ETF,MULTI UNITS FRANCE,Amundi,8bfec1595b17f836
+IE00BGBN6P67,Acc,Invesco CoinShares Global Blockchain UCITS ETF,Invesco Markets II plc,Invesco,d47f5fb2b6dc4a68
+IE0032077012,Dist,Invesco EQQQ NASDAQ-100 UCITS ETF,Invesco Markets III plc,Invesco,dc57e37dcde8a2d2
+IE00B3YCGJ38,Acc,Invesco S&P 500 UCITS ETF,Invesco Markets plc,Invesco,1db193b7460cf52a
+IE00B3T9LM79,Dist,State Street SPDR Bloomberg Euro Corporate Bond UCITS ETF,SSGA SPDR ETFs Europe I plc,State Street,6258a240999ee6ae
+IE00B3YLTY66,Acc,State Street SPDR MSCI All Country World Investable Market UCITS ETF,SSGA SPDR ETFs Europe I plc,State Street,70de9bf94bcf8d89
+IE00B6YX5D40,Dist,State Street SPDR S&P U.S. Dividend Aristocrats UCITS ETF,SSGA SPDR ETFs Europe I plc,State Street,ee48f3d1ed300653
+IE00BDR55927,hEUR acc,UBS MSCI ACWI Socially Responsible UCITS ETF,UBS (Irl) ETF plc,UBS,43697d37e91b3139
+IE00BK72HM96,hEUR acc,UBS MSCI World Socially Responsible UCITS ETF,UBS (Irl) ETF plc,UBS,2ef9f343bbf65b8c
+LU0629459743,USD dis,UBS MSCI World Socially Responsible UCITS ETF,UBS (Lux) Fund Solutions,UBS,3e141932d277f438
+IE00BH04GL39,EUR Accumulating,Vanguard EUR Eurozone Government Bond UCITS ETF,Vanguard Funds plc,Vanguard,e1a460664f7aa8ca
+IE00BK5BQT80,USD Accumulating,Vanguard FTSE All-World UCITS ETF,Vanguard Funds plc,Vanguard,3b12159c0f4533b9
+IE00BMVB5P51,EUR Accumulating,Vanguard LifeStrategy® 60% Equity UCITS ETF,Vanguard Funds plc,Vanguard,26b8df226041976f
+LU0274211480,1C,Xtrackers DAX UCITS ETF,Xtrackers,Xtrackers,1c92e948ae0008d3
+LU0490618542,1C,Xtrackers S&P 500 Swap UCITS ETF,Xtrackers,Xtrackers,9874b7d225d812bf
+LU0290358497,1C,Xtrackers II EUR Overnight Rate Swap UCITS ETF,Xtrackers II,Xtrackers,f2b336060a1db452
 IE00B1YZSC51,EUR Dist,iShares Core MSCI Europe UCITS ETF,iShares II plc,iShares,bdf1366a83bca76f
 IE00B1FZS350,USD Dist,iShares Developed Markets Property Yield UCITS ETF,iShares II plc,iShares,36fae8b36a98e5fb
 IE00B1XNHC34,USD Dist,iShares Global Clean Energy Transition UCITS ETF,iShares II plc,iShares,ba7d1266a4545142

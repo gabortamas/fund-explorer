@@ -1,0 +1,19 @@
+isin,name,issuer,asset_class,language,kid_url,notes
+IE00BK5BQT80,Vanguard FTSE All-World UCITS ETF (Acc),Vanguard,equity,en,,plain large index fund; name unverified
+IE00BH04GL39,Vanguard EUR Eurozone Government Bond UCITS ETF (Acc),Vanguard,bond,en,,compare with iShares Core Govt Bond
+IE00BMVB5P51,Vanguard LifeStrategy 60% Equity UCITS ETF (Acc),Vanguard,mixed,en,,active; shares and bonds; holds other funds
+LU0490618542,Xtrackers S&P 500 Swap UCITS ETF 1C,Xtrackers,equity,en,,Luxembourg; swap; share class named 1C
+LU0290358497,Xtrackers II EUR Overnight Rate Swap UCITS ETF 1C,Xtrackers,money market,en,,Luxembourg; swap; very low risk
+LU0274211480,Xtrackers DAX UCITS ETF 1C,Xtrackers,equity,en,,Luxembourg; one country; name unverified
+LU1681043599,Amundi MSCI World Swap UCITS ETF EUR (Acc),Amundi,equity,en,,Luxembourg; swap; name has changed over time
+FR0010342592,Amundi Nasdaq-100 Daily (2x) Leveraged UCITS ETF (Acc),Amundi,equity,en,,leveraged; French ISIN; very short holding period expected
+LU0908500753,Amundi Core Stoxx Europe 600 UCITS ETF (Acc),Amundi,equity,en,,Luxembourg; name unverified
+IE00B3YLTY66,State Street SPDR MSCI All Country World Investable Market UCITS ETF (Acc),State Street,equity,en,,optimised
+IE00B6YX5D40,State Street SPDR S&P US Dividend Aristocrats UCITS ETF (Dist),State Street,equity,en,,distributing
+IE00B3T9LM79,State Street SPDR Bloomberg Euro Corporate Bond UCITS ETF (Dist),State Street,bond,en,,compare with iShares Core Corp Bond
+LU0629459743,UBS MSCI World Socially Responsible UCITS ETF USD dis,UBS,equity,en,,Luxembourg; sustainability
+IE00BK72HM96,UBS MSCI World Socially Responsible UCITS ETF hEUR acc,UBS,equity,en,,Ireland; hedged; near-namesake of LU0629459743
+IE00BDR55927,UBS MSCI ACWI Socially Responsible UCITS ETF hEUR acc,UBS,equity,en,,Ireland; hedged
+IE00B3YCGJ38,Invesco S&P 500 UCITS ETF (Acc),Invesco,equity,en,,swap
+IE0032077012,Invesco EQQQ Nasdaq-100 UCITS ETF (Dist),Invesco,equity,en,,compare with iShares NASDAQ 100
+IE00BGBN6P67,Invesco CoinShares Global Blockchain UCITS ETF (Acc),Invesco,equity,en,,theme; high risk expected

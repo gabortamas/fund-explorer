@@ -17,20 +17,20 @@ from pathlib import Path
 
 from fundrag import config
 from fundrag.collect import manifest
-from fundrag.collect.universe import Product, load_universe
+from fundrag.collect.universe import Product, load_all, load_universe
 from fundrag.parse import pipeline
 
 
 @dataclass
 class FundStore:
-    universe_path: Path = field(default_factory=lambda: config.DEFAULT_UNIVERSE)
+    universe_path: Path | None = None  # None = every list in data/universe
     # None = the configured manifest: Postgres if FUNDRAG_DATABASE_URL is set, otherwise
     # data/manifest.jsonl. Tests pass a path to a small JSONL file instead.
     manifest_path: Path | None = None
     processed_dir: Path = field(default_factory=lambda: config.PROCESSED_DIR / "kid")
 
     def products(self) -> list[Product]:
-        return load_universe(self.universe_path)
+        return load_universe(self.universe_path) if self.universe_path else load_all()
 
     def product(self, isin: str) -> Product | None:
         return next((p for p in self.products() if p.isin == isin), None)

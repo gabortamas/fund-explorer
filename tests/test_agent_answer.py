@@ -108,6 +108,49 @@ def test_look_up_warns_when_the_prospectus_disagrees(box):
     assert "Attention" not in box.look_up_fields(["ongoing_costs_pct"], [B])
 
 
+def _mixed_box() -> Toolbox:
+    """Three funds of two providers, meant to be held for 30 days, 5 years and 5 years."""
+    funds = Funds([r.model_copy(update={"issuer": "V" if r.isin == C else "T"}) for r in FUNDS.rows])
+    fields = {
+        A: {"rhp_years": 5.0, "total_costs_rhp": 180.0, "stress_1y_amount": 7000.0},
+        B: {"rhp_years": 5.0, "total_costs_rhp": 50.0, "stress_1y_amount": 6000.0},
+        C: {"rhp_years": 0.0822, "total_costs_rhp": 1.0, "stress_rhp_return_pct": -0.1},
+    }
+    return Toolbox(funds, fields, CORPUS, KeywordIndex(CORPUS), FundMatcher(funds))
+
+
+def test_different_holding_periods_are_never_ranked_together():
+    """1 USD after 30 days is not "cheaper" than 50 USD after 5 years."""
+    table = _mixed_box().look_up_fields(["total_costs_rhp"], sort_by="total_costs_rhp")
+    lines = table.splitlines()
+    heads = [n for n, line in enumerate(lines) if line.startswith("-- recommended")]
+    assert [lines[n] for n in heads] == [
+        "-- recommended holding period: 30 days; 1 share class(es) --",
+        "-- recommended holding period: 5 years; 2 share class(es) --",
+    ]
+    assert C in lines[heads[0] + 1] and B in lines[heads[1] + 1] and A in lines[heads[1] + 2]
+    assert "cannot be compared between the blocks" in table and "ongoing_costs_pct" in table
+
+
+def test_one_holding_period_gives_a_plain_table():
+    table = _mixed_box().look_up_fields(["total_costs_rhp"], isins=[A, B])
+    assert "--" not in table and "Attention" not in table
+    assert "rhp_years" in table  # the period is always shown
+
+
+def test_short_holding_periods_are_explained():
+    box = _mixed_box()
+    assert "no values after 1 year" in box.look_up_fields(["stress_1y_amount"])
+    table = box.look_up_fields(["stress_rhp_return_pct"], isins=[C])
+    assert "30 days" in table and "not a yearly average" in table
+
+
+def test_the_provider_can_be_asked_for():
+    box = _mixed_box()
+    where = [{"field": "issuer", "op": "=", "value": "v"}]
+    assert C in (table := box.look_up_fields(["rhp_years"], where=where)) and A not in table
+
+
 def test_mistakes_come_back_as_messages(box):
     for name, arguments, message in [
         ("look_up_fields", {"fields": ["risk"]}, "Unknown field 'risk'"),
