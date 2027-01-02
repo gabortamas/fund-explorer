@@ -113,7 +113,7 @@ def store(
     doc_id = digest[:16]
     doc_type = inspection.doc_type
     dated = inspection.doc_date.isoformat() if inspection.doc_date else "undated"
-    rel_path = Path("raw") / issuer.lower() / isin / f"{doc_type}_{language}_{dated}_{doc_id}.pdf"
+    rel_path = Path("raw") / issuer.lower().replace(" ", "_") / isin / f"{doc_type}_{language}_{dated}_{doc_id}.pdf"
     dest = data_dir / rel_path
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(tmp_file, dest)

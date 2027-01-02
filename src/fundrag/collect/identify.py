@@ -100,7 +100,7 @@ _DATE_PATTERNS = [
 # Words that tend to sit right before the production date of a KID.
 _DATE_CUES = re.compile(
     r"(accurate as at|valid as at|last (?:updated|revised)|produced|production date|"
-    r"dated|as of|as at|date of)",
+    r"dated|as of|as at|date of|published)",
     re.IGNORECASE,
 )
 

@@ -1,5 +1,6 @@
 from datetime import date
 
+import pytest
 from conftest import KID_LINES, KIID_LINES
 
 from fundrag.collect.identify import (
@@ -32,6 +33,19 @@ def test_classify_kid_vs_kiid():
 def test_document_date_prefers_cued_date():
     text = "Fund launched 25 September 2009. This document is accurate as at 15 February 2026."
     assert find_document_date(text) == (date(2026, 2, 15), True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "This Key Information Document is dated 28/07/2026.",  # Vanguard
+        "This document was published on 28/07/2026.",  # Amundi
+        "Date of production of the KID: 28 July 2026.",  # UBS
+        "This Key Information Document is accurate as at 28 July 2026.",  # Invesco
+    ],
+)
+def test_document_date_in_the_words_of_other_providers(text):
+    assert find_document_date(text) == (date(2026, 7, 28), True)
 
 
 def test_document_date_uncued_is_flagged():

@@ -7,7 +7,7 @@ Document (KID). The assistant informs; it does not recommend what to buy.
 The goal is a hosted web product for small investors and financial advisors: find,
 compare and understand funds, with every fact traceable to its KID (see "Product").
 
-## Current state and next steps (as of 1 Jan 2027)
+## Current state and next steps (as of 2 Jan 2027)
 
 **Where things stand**
 
@@ -85,7 +85,16 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   tools, sees the results and decides again. See "Step 6: the answering agent". **42 of 44 on
   the hard questions, simple version 26** (held out: 18 of 20 against 11); see "First run
   of the agent".
-- **Tests:** 260 (`uv run pytest`; some run once per real KID); 4 of them need a running
+- **Collector prepared for other providers (2 Jan):** what differs per provider (websites,
+  address patterns, hints) is now in one file, `collect/issuers.py`, for iShares, Vanguard,
+  Xtrackers, Amundi, State Street, UBS and Invesco. Where the address can be worked out
+  from the ISIN, plain code tries it before the agent starts. KIDs older than about 15
+  months are refused.
+- **Variety test, first results (2 Jan):** one fund of each of the 6 providers; 5 of 6 KIDs
+  found. The first failure, UBS, loads its links after the page opens, which the agent
+  cannot see; the address pattern is now in `issuers.py`, with those of the other
+  providers. The unchanged later steps on the 5 new KIDs: see "Variety test".
+- **Tests:** 270 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -98,9 +107,10 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   containers) must use Postgres.
 - PDFs and parsed files live in local folders, which containers in Kubernetes do not
   share by default.
-- Several parts still follow iShares wording or websites: the agent's system prompt,
-  the list of issuer websites in `collect/verify.py`, the regex field extractor and the
-  chunker's fund-name pattern. Next step 4 makes them issuer-agnostic.
+- Pages printed in two columns are read straight across, so the lines of the two columns
+  are mixed (Vanguard, Invesco, State Street). To be repaired before `parse`.
+- Several parts still follow iShares wording: the regex field extractor, the fund list
+  (`funds.py`) and the chunker's fund-name pattern. The variety test shows what breaks.
 - Prospectus: only the fee table is read as a table. Other umbrella-wide tables with one
   row per fund still come out as lines of text; the answer step is told to use a value
   only when it is clearly tied to the fund asked about.
@@ -124,9 +134,20 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 
 **Next steps, in order**
 
-1. **Decide with Tamas:** a simple website with the 24 funds first (Claude's
-   recommendation), or more documents first. Either way the hard test needs new, harder
-   questions before the agent is changed much: 24 of 24 visible ones are right.
+1. **Agreed on 1 Jan, in this order:**
+   - Short code lessons for Tamas in between (one idea, one piece of code, one change to
+     try): agent loop, a tool, the instructions, from PDF to table, search, measuring.
+   - **Variety test:** 18 ETFs from 6 other providers (`data/universe/variety_v1.csv`),
+     chosen to differ: Luxembourg and French funds, swaps, leverage, money market, mixed.
+     Collect the KIDs, see what breaks, repair it. Expected to break: the field patterns
+     (`extract/rules.py`), fund and share-class names (`funds.py`). The collector is
+     ready: `uv run fundrag find --missing -u data/universe/variety_v1.csv`. **Do not run
+     `fundrag parse` after it yet:** the new KIDs would go into the corpus of the 24
+     iShares funds before the later steps can read them.
+   - **Automatic ETF list:** plain code reads ESMA's public FIRDS files (every
+     instrument on EU venues, ISIN and classification code); the collector agent finds
+     the documents. To be tested: whether the classification code picks out the ETFs.
+   - **A simple website** after that.
 2. **Past performance documents** (and previous performance scenarios), the first
    document type after the KID: one per fund, on the same issuer page (the KIDs link to
    them), short, layout set by the regulation. Feeds the compare screen. Teaches the
@@ -142,9 +163,7 @@ compare and understand funds, with every fact traceable to its KID (see "Product
    that issuer's KIDs shows the universal version fails, and then as a small add-on.
    - **Measure first:** collect 3-5 Vanguard KIDs, run every step unchanged, add them
      to the answer key, and see what breaks.
-   - **`data/issuers.csv`:** name, official websites, where KIDs usually live, search
-     hints. The collector agent's prompt and the trusted-website check in
-     `collect/verify.py` read it, so a new issuer is a new row, not new code.
+   - **One place for provider knowledge:** done on 2 Jan, as `collect/issuers.py`.
    - **Parser:** stays universal (it splits at the headings the law prescribes); add
      alternative wordings of sub-headings if an issuer needs them.
    - **Claude extractor (step 3b)** as the universal default; the regex rules stay as a
@@ -382,7 +401,8 @@ budget, and decides step by step what to do:
 | `try_kid_url` | on your laptop | downloads a candidate PDF and runs the checks of step 1 |
 
 Only `try_kid_url` can store a document, and only if the file is on the issuer's own
-website, is an English PRIIPs KID and names the right ISIN (`collect/verify.py`).
+website, is an English PRIIPs KID, names the right ISIN and is at most about 15 months
+old (`collect/verify.py`).
 A rejection tells the agent why, so it can try again (at most 6 candidates per fund).
 The terminal shows each step; the full record of every run, with token counts, is
 saved in `data/agent_runs/`. The code is in `collect/agent.py`; `tests/test_agent.py`
@@ -390,6 +410,17 @@ tests the loop with a fake web and a scripted fake Claude, so the tests cost not
 
 The model is `claude-sonnet-5-5` unless `--model` or `FUNDRAG_AGENT_MODEL` says
 otherwise (for example `claude-haiku-5-5`, cheaper).
+
+**Several providers.** The agent and the checks are the same for all of them. What
+differs is in `collect/issuers.py`: each provider's own websites (the only ones accepted),
+hints for the agent, and, where the address contains the ISIN, a pattern that plain code
+tries first. If the pattern works, Claude is never asked and the fund costs nothing; if
+not, the agent starts and is told what already failed. Another provider is another entry
+in that file. Funds of another list are collected with `-u`:
+
+```powershell
+uv run fundrag find --missing -u data/universe/variety_v1.csv
+```
 
 **Getting an API key** (once):
 
@@ -406,6 +437,28 @@ otherwise (for example `claude-haiku-5-5`, cheaper).
 
    then close and reopen the terminal (setx only affects new windows). Check with
    `echo $env:ANTHROPIC_API_KEY`. Never put the key into a file in this repository.
+
+## Variety test (from 2 Jan)
+
+The question: what was built around BlackRock's documents without anyone noticing? The
+steps after collecting, unchanged, on the first KID of each new provider:
+
+| Provider | Sections | Fields found (of 33) | What is different |
+|---|---|---|---|
+| iShares (for comparison) | clean | 33 | |
+| Invesco | clean | 29 | two columns on page 1 |
+| Xtrackers | clean | 10 | `10.000 EUR` means ten thousand, in an English text |
+| Vanguard | "costs" found twice | 6 | `USD 4,500`, currency first; two columns |
+| Amundi | "Purpose" missing | 6 | `€4,140`, headings in capitals |
+| State Street | clean | 0 | spaces between words are lost; two columns |
+
+A missed field stays empty: no wrong value was found in the 51 that were filled. The
+percentage of fields found on iShares (100%) said nothing about other providers.
+
+**How the repair is measured.** The first 6 funds are for repairing (the "training set").
+The other 12 are collected but not looked at until the repair is finished, and then
+measured once. Otherwise we would again measure how well the rules fit the documents they
+were written for.
 
 ## Step 2: parsing KIDs into sections
 

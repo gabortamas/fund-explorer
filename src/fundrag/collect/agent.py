@@ -13,6 +13,9 @@ The loop, in plain words:
          `verify.check_url` and send the verdict back in the next message.
   3. Repeat until a KID is accepted, Claude says it is done, or the budget runs out.
 
+Before the loop starts, plain code tries the addresses it can work out by itself. What
+differs between fund providers (websites, address patterns, hints) is in issuers.py.
+
 Only `try_kid_url` can put a document into the corpus, and it only accepts a file
 that passes the same checks as everything else (see verify.py). So the agent can be
 wrong about where to look, but it cannot get a wrong document stored.
@@ -34,9 +37,10 @@ import anthropic
 import httpx
 
 from fundrag import config
+from fundrag.collect import issuers
 from fundrag.collect.sources import normalize_url
 from fundrag.collect.universe import Product
-from fundrag.collect.verify import ISSUER_DOMAINS, Verdict, check_url
+from fundrag.collect.verify import Verdict, check_url
 
 DEFAULT_MODEL = os.environ.get("FUNDRAG_AGENT_MODEL", "claude-sonnet-5-5")
 
@@ -46,33 +50,27 @@ MAX_SEARCHES = 5  # web searches ($10 per 1000 searches, i.e. 1 cent each)
 MAX_FETCHES = 5  # web pages read
 MAX_ATTEMPTS = 6  # candidate links checked with try_kid_url
 
-# Keep the funds of the evaluation set (the three collected by hand) OUT of these
-# examples: an example address in the prompt would hand the agent the answer.
 SYSTEM_PROMPT = """\
 You find the official English-language EU PRIIPs Key Information Document (KID) of one \
 fund share class, identified by its ISIN, on the issuer's own website.
 
-Useful facts about iShares (BlackRock):
-- KIDs are PDF files whose address contains /literature/kiid/ and whose file name has \
-the form eu-priips-<fund name>-<share class>-<isin in lower case>-<language>.pdf, for \
-example eu-priips-ishares-ultrashort-bond-ucits-etf-eur-acc-ie000rhyor04-en.pdf. Some \
-funds with a single share class have no share-class part.
-- The fund-name part follows the issuer's current official name, which can differ from \
-the name you are given (funds get renamed).
-- If you find the right file in another language (ending in -de.pdf, -lv.pdf, ...), the \
-English version has the same name ending in -en.pdf.
-- The UK website serves UK-style KIIDs, which are not PRIIPs KIDs. Avoid /uk/ pages.
-- Fund pages such as blackrock.com/lu/individual/en/products/<number>/... list a \
-"PRIIP KID" document.
+Useful facts:
+- The name you are given can be outdated: funds get renamed. The ISIN never changes.
+- UK websites often serve UK-style KIIDs, which are not PRIIPs KIDs. Prefer the pages of \
+an EU country such as Ireland, Luxembourg, Germany or the Netherlands.
+- Old KIDs stay online for years. The right one is at most about a year old.
+
+Facts about this issuer's website:
+{hints}
 
 How to work:
-1. Search the web, for example for the ISIN together with "eu-priips", or for the fund \
-name with "KID".
+1. Search the web, for example for the ISIN together with "KID" or "PRIIPs", or for the \
+fund name with "Key Information Document".
 2. As soon as you have a candidate address, call try_kid_url. It downloads the file and \
 checks it. It is the only way a document is accepted: never assume a link works \
 without it.
-3. If it is rejected, read the reason and adjust: a different file name, the -en.pdf \
-version, another search.
+3. If it is rejected, read the reason and adjust: a different file name, the \
+English version, another search.
 4. Use web_fetch only on HTML web pages, never on PDF files (try_kid_url handles PDFs).
 5. Stop when a KID is accepted. If you run out of ideas, stop and say in one or two \
 sentences what you tried and why it failed.
@@ -102,8 +100,8 @@ def tools_for(product: Product) -> list[dict]:
         "max_uses": MAX_FETCHES,
         "max_content_tokens": 20_000,  # a fund page is long; this caps the token bill
     }
-    if domains := ISSUER_DOMAINS.get(product.issuer.lower()):
-        fetch["allowed_domains"] = list(domains)  # read only the issuer's own pages
+    if issuer := issuers.get(product.issuer):
+        fetch["allowed_domains"] = list(issuer.domains)  # read only the issuer's own pages
     return [
         {"type": "web_search_20250305", "name": "web_search", "max_uses": MAX_SEARCHES},
         fetch,
@@ -111,13 +109,22 @@ def tools_for(product: Product) -> list[dict]:
     ]
 
 
-def task_for(product: Product) -> str:
-    return (
+def system_for(product: Product) -> str:
+    """The instructions, with what we know about this fund's provider filled in."""
+    issuer = issuers.get(product.issuer)
+    return SYSTEM_PROMPT.replace("{hints}", issuer.hints if issuer else "- (nothing known yet)")
+
+
+def task_for(product: Product, tried: list[str] | None = None) -> str:
+    task = (
         "Find the English EU PRIIPs KID of this fund share class.\n"
         f"ISIN: {product.isin}\n"
         f"Name in our list (may be inexact or outdated): {product.name}\n"
         f"Issuer: {product.issuer}"
     )
+    if tried:
+        task += "\nAlready tried without success:\n" + "\n".join(f"- {t}" for t in tried)
+    return task
 
 
 @dataclass
@@ -186,14 +193,28 @@ def find_kid(
             log("verdict", f"rejected: {verdict.reason}")
         return verdict.for_agent(), False
 
-    messages: list[dict] = [{"role": "user", "content": task_for(product)}]
     tools = tools_for(product)
     try:
+        # First the cheap way: addresses that plain code can work out from the ISIN.
+        # Claude is only asked if none of them has the right document.
+        tried = []
+        for url in issuers.known_addresses(product.issuer, product.isin):
+            log("try", url)
+            verdict = check_url(url, product, http, store=store, **store_kwargs)
+            if verdict.accepted:
+                result.verdict = verdict
+                log("verdict", f"ACCEPTED ({verdict.status}), KID dated {verdict.doc_date}, "
+                               "no agent needed")  # fmt: skip
+                return result
+            log("verdict", f"rejected: {verdict.reason}")
+            tried.append(f"{url} ({verdict.reason})")
+
+        messages: list[dict] = [{"role": "user", "content": task_for(product, tried)}]
         for _ in range(MAX_REQUESTS):
             response = client.messages.create(
                 model=model,
                 max_tokens=2048,
-                system=SYSTEM_PROMPT,
+                system=system_for(product),
                 tools=tools,
                 messages=messages,
             )

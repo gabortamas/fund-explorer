@@ -19,8 +19,9 @@ import httpx
 import pytest
 from conftest import KID_LINES, KIID_LINES, make_pdf
 
-from fundrag.collect import agent, manifest
-from fundrag.collect.universe import Product
+from fundrag import config
+from fundrag.collect import agent, issuers, manifest, verify
+from fundrag.collect.universe import Product, load_universe
 from fundrag.collect.verify import check_url
 
 WORLD = Product(isin="IE00B4L5Y983", name="Core MSCI World", issuer="iShares")
@@ -29,6 +30,12 @@ GOOD = BASE + "eu-priips-ishares-core-msci-world-ucits-etf-ie00b4l5y983-en.pdf"
 KIID = BASE + "ishares-core-msci-world-ucits-etf-kiid-gb.pdf"
 PAGE = "https://www.blackrock.com/lu/individual/en/products/251882/fund"
 ERROR_PAGE = "https://www.blackrock.com/corporate/page-not-found"
+
+
+@pytest.fixture(autouse=True)
+def no_expiry(monkeypatch):
+    """The test KID has a fixed date, so without this the tests would fail from 2027 on."""
+    monkeypatch.setattr(verify, "MAX_KID_AGE_DAYS", 100_000)
 
 
 @pytest.fixture
@@ -183,4 +190,67 @@ def test_only_the_first_good_candidate_is_checked(web, store_kw):
 
 def test_prompt_does_not_contain_the_evaluation_funds():
     for isin in ("IE00B4L5Y983", "IE00B4WXJJ64", "IE00B1XNHC34"):
-        assert isin.lower() not in agent.SYSTEM_PROMPT.lower()
+        assert isin.lower() not in agent.system_for(WORLD).lower()
+
+
+# ----------------------------------------------------------- several fund providers
+
+
+def test_outdated_kid_is_rejected(web, store_kw, monkeypatch):
+    monkeypatch.setattr(verify, "MAX_KID_AGE_DAYS", 1)
+    v = check_url(GOOD, WORLD, web, **store_kw)
+    assert not v.accepted and "outdated (2026-02-15)" in v.reason
+
+
+def test_each_provider_gets_its_own_website_and_hints():
+    vanguard = Product(isin="IE00BK5BQT80", name="All-World", issuer="Vanguard")
+    fetch = next(t for t in agent.tools_for(vanguard) if t["name"] == "web_fetch")
+    assert "vanguard.com" in fetch["allowed_domains"]
+    assert "blackrock.com" not in fetch["allowed_domains"]
+    assert "blackrock" not in agent.system_for(vanguard).lower()
+    assert "eu-priips" in agent.system_for(WORLD)
+    unknown = Product(isin="IE00BK5BQT80", name="X", issuer="New Provider")
+    assert "nothing known yet" in agent.system_for(unknown)
+
+
+def test_every_provider_in_the_variety_list_is_known():
+    products = load_universe(config.UNIVERSE_DIR / "variety_v1.csv")
+    assert len(products) == 18
+    assert all(issuers.get(p.issuer) for p in products)
+    for p in products:  # the answer must not be hidden in the hints
+        assert p.isin.lower() not in agent.system_for(p).lower()
+
+
+def test_known_addresses_are_complete_and_on_the_right_website():
+    for name, known in issuers.ISSUERS.items():
+        for url in issuers.known_addresses(name, "IE00B4L5Y983"):
+            assert "{" not in url and "ie00b4l5y983" in url.lower()
+            assert verify.on_issuer_site(url, name), (url, known.domains)
+
+
+@pytest.fixture
+def state_street(monkeypatch):
+    """An invented address pattern, so that the test does not depend on the real ones."""
+    known = issuers.Issuer(domains=("ssga.com",), addresses=("https://ssga.com/{isin_lower}.pdf",))
+    monkeypatch.setitem(issuers.ISSUERS, "state street", known)
+    return Product(isin="IE00B4L5Y983", name="World", issuer="State Street")
+
+
+def test_known_address_needs_no_agent(state_street, tmp_path, store_kw):
+    kid = make_pdf(tmp_path / "k.pdf", KID_LINES).read_bytes()
+    net = httpx.MockTransport(lambda r: httpx.Response(200, content=kid))
+    claude = FakeClaude()  # has no answers prepared: any question to it would fail
+    with httpx.Client(transport=net) as client:
+        result = agent.find_kid(state_street, client=claude, http=client, **store_kw)
+    assert result.found and claude.calls == [] and result.requests == 0
+    assert "/state_street/" in manifest.load(store_kw["manifest_path"])[0].path
+    agent.save_run(result, tmp_path / "runs")
+
+
+def test_agent_takes_over_when_the_known_address_fails(state_street, store_kw):
+    claude = FakeClaude(_response(NS(type="text", text="Nothing found."), stop="end_turn"))
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))) as client:
+        result = agent.find_kid(state_street, client=claude, http=client, **store_kw)
+    assert not result.found
+    assert "Already tried" in claude.calls[0][0]["content"]
+    assert "HTTP 404" in claude.calls[0][0]["content"]
