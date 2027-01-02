@@ -42,6 +42,7 @@ from fundrag import config
 from fundrag.collect import manifest
 from fundrag.funds import Level
 from fundrag.parse import pipeline
+from fundrag.parse.names import read_names
 from fundrag.parse.pipeline import ParsedDocument
 
 CHUNKER_VERSION = "kid-chunks-3"
@@ -49,9 +50,6 @@ MAX_CHARS = 1800  # longest chunk text (header not counted); about 400 words. Ju
 # performance-scenarios section (up to 1,756 characters), so that table is never cut in two
 SKIP_KEYS = {"preamble"}  # just the words "Key Information Document"
 
-# 'iShares Core MSCI World UCITS ETF (the “Fund”), USD Accu (the "Share Class"), ISIN: ...'
-_FUND_NAME = re.compile(r"^(?P<fund>.+?)\s*\(the [“\"]Fund[”\"]\)", re.DOTALL)
-_SHARE_CLASS = re.compile(r"\(the [“\"]Fund[”\"]\),\s*(?P<cls>.+?)\s*\(the [“\"]Share Class")
 _SENTENCE_END = re.compile(r"[.:;!?)]\s*$")
 
 
@@ -112,12 +110,10 @@ def fund_name(doc: ParsedDocument) -> str:
     """Fund and share class as the KID itself names them, from the "Product" section."""
     product = doc.section("product")
     text = " ".join(product.text.split()) if product else ""
-    fund = _FUND_NAME.search(text)
-    share_class = _SHARE_CLASS.search(text)
-    if not fund:
+    names = read_names(text, doc.isin)
+    if not names.fund:
         return f"Fund with ISIN {doc.isin}"  # unusual wording: fall back to the ISIN
-    name = fund.group("fund")
-    return f"{name}, {share_class.group('cls')}" if share_class else name
+    return f"{names.fund}, {names.share_class}" if names.share_class else names.fund
 
 
 def split_text(text: str, max_chars: int = MAX_CHARS) -> list[str]:

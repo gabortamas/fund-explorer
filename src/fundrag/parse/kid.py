@@ -24,6 +24,8 @@ from pathlib import Path
 import pdfplumber
 from pydantic import BaseModel
 
+from fundrag.parse.layout import page_text
+
 
 @dataclass(frozen=True)
 class SectionSpec:
@@ -39,14 +41,14 @@ def _spec(key: str, regex: str, level: int, required: bool = False) -> SectionSp
 
 # Order matters for level-1 sections: the regulation fixes it, and we check it.
 SECTION_SPECS: list[SectionSpec] = [
-    _spec("purpose", r"^(?P<title>Purpose)\s*$", 1, True),
+    _spec("purpose", r"^(?P<title>Purpose)\s*(:|$)", 1, True),
     _spec("product", r"^(?P<title>Product)\s*$", 1, True),
     _spec("what_is", r"^(?P<title>What is this product\?)", 1, True),
-    _spec("objectives", r"^(?P<title>Objectives)\s*$", 2),
-    _spec("intended_investor", r"^(?P<title>Intended retail investor)\s*:", 2),
+    _spec("objectives", r"^(?P<title>Objectives)\s*(:|$)", 2),
+    _spec("intended_investor", r"^(?P<title>Intended retail investor)\s*(:|$)", 2),
     _spec("insurance_benefits", r"^(?P<title>Insurance benefits)\s*:", 2),
     _spec("risks", r"^(?P<title>What are the risks and what could I get in return\?)", 1, True),
-    _spec("risk_indicator", r"^(?P<title>(Summary )?Risk Indicator)\s*$", 2),
+    _spec("risk_indicator", r"^(?P<title>((Summary )?Risk )?Indicator|Risks)\s*$", 2),
     _spec("performance_scenarios", r"^(?P<title>Performance Scenarios)\s*$", 2),
     _spec("default", r"^(?P<title>What happens if .+? (is )?unable to pay out\?)", 1, True),
     _spec("costs", r"^(?P<title>What are the costs\?)", 1, True),
@@ -63,6 +65,7 @@ SECTION_SPECS: list[SectionSpec] = [
 ]
 REQUIRED_KEYS = [s.key for s in SECTION_SPECS if s.required]
 _PAGE_NUMBER = re.compile(r"^\s*\d{1,2}\s*$")
+_PAGE_FOOTER = re.compile(r"^\s*Page \d{1,2}\s*(/|of)\s*\d{1,2}\b", re.IGNORECASE)
 
 
 class Section(BaseModel):
@@ -85,11 +88,22 @@ def extract_pages(path: Path) -> list[str]:
     which is exactly what the extraction step needs later.
     """
     with pdfplumber.open(str(path)) as pdf:
-        return [page.extract_text() or "" for page in pdf.pages]
+        return [page_text(page, _is_full_width_heading) for page in pdf.pages]
+
+
+# Sub-parts that, like the prescribed sections, always start a new full-width area.
+_FULL_WIDTH_PARTS = {"performance_scenarios", "costs_over_time", "composition_of_costs"}
+
+
+def _is_full_width_heading(line: str) -> bool:
+    hit = _match_heading(line)
+    return hit is not None and (hit[0].level == 1 or hit[0].key in _FULL_WIDTH_PARTS)
 
 
 def _drop_page_number(lines: list[str]) -> list[str]:
-    """Remove the footer page number ("1", "2", ...) at the end of a page."""
+    """Remove page footers: a last line "2", or "Page 2 of 3 | ..." anywhere (on a page
+    with two columns, the footer comes after the left column)."""
+    lines = [ln for ln in lines if not _PAGE_FOOTER.match(ln)]
     while lines and not lines[-1].strip():
         lines.pop()
     if lines and _PAGE_NUMBER.match(lines[-1]):
@@ -113,6 +127,7 @@ def split_sections(pages: list[str]) -> list[Section]:
     sections: list[Section] = []
     current: dict | None = None
     current_l1: str | None = None
+    seen: set[str] = set()
 
     def close() -> None:
         if current is not None:
@@ -121,14 +136,17 @@ def split_sections(pages: list[str]) -> list[Section]:
 
     current = {"key": "preamble", "level": 0, "parent": None, "title": "",
                "page_start": 1, "page_end": 1, "lines": []}  # fmt: skip
-    for page_no, page_text in enumerate(pages, start=1):
-        for line in _drop_page_number(page_text.splitlines()):
+    for page_no, text_of_page in enumerate(pages, start=1):
+        for line in _drop_page_number(text_of_page.splitlines()):
             hit = _match_heading(line)
-            if hit is None:
+            # Every heading appears once. Seen again, it is part of the text: Vanguard,
+            # for example, repeats "What are the costs?" as a column title in a table.
+            if hit is None or hit[0].key in seen:
                 current["lines"].append(line)
                 current["page_end"] = page_no  # the page of the section's last line
                 continue
             spec, title, rest = hit
+            seen.add(spec.key)
             close()
             if spec.level == 1:
                 current_l1 = spec.key

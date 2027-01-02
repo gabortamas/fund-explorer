@@ -33,20 +33,17 @@ own prospectuses and costs.
 from __future__ import annotations
 
 import csv
-import re
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
 from fundrag import config
+from fundrag.parse.names import read_names, read_umbrella
 from fundrag.parse.pipeline import ParsedDocument
 
 Level = Literal["issuer", "umbrella", "fund", "share_class"]
 
-_FUND = re.compile(r"^(?P<fund>.+?)\s*\(the [“\"]Fund[”\"]\)")
-_SHARE_CLASS = re.compile(r"\(the [“\"]Fund[”\"]\),\s*(?P<cls>.+?)\s*\(the [“\"]Share Class")
-_UMBRELLA = re.compile(r"sub-fund of (?P<umbrella>[^,.;()]+?plc)")
 
 
 class ShareClass(BaseModel):
@@ -70,18 +67,12 @@ def _flat(text: str) -> str:
 def from_kid(doc: ParsedDocument) -> ShareClass:
     """Read fund, share class and umbrella from one parsed KID."""
     product = _flat(doc.section("product").text) if doc.section("product") else ""
-    fund = _FUND.search(product)
-    share_class = _SHARE_CLASS.search(product)
-    umbrella = None
-    for section in doc.sections:  # usually "What is this product?", but look everywhere
-        umbrella = _UMBRELLA.search(_flat(section.text))
-        if umbrella:
-            break
+    names = read_names(product, doc.isin)
     return ShareClass(
         isin=doc.isin,
-        share_class=share_class.group("cls") if share_class else "",
-        fund=fund.group("fund") if fund else f"Fund with ISIN {doc.isin}",
-        umbrella=umbrella.group("umbrella") if umbrella else "",
+        share_class=names.share_class or "",
+        fund=names.fund or f"Fund with ISIN {doc.isin}",
+        umbrella=read_umbrella([s.text for s in doc.sections]) or "",
         issuer=doc.issuer,
         source_doc_id=doc.doc_id,
     )

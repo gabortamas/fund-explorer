@@ -93,8 +93,10 @@ compare and understand funds, with every fact traceable to its KID (see "Product
 - **Variety test, first results (2 Jan):** one fund of each of the 6 providers; 5 of 6 KIDs
   found. The first failure, UBS, loads its links after the page opens, which the agent
   cannot see; the address pattern is now in `issuers.py`, with those of the other
-  providers. The unchanged later steps on the 5 new KIDs: see "Variety test".
-- **Tests:** 270 (`uv run pytest`; some run once per real KID); 4 of them need a running
+  providers. Second run: 13 of 13, 11 of them without the agent.
+- **Reading other providers repaired (2 Jan):** parser, field rules and names now work for
+  all 7 providers; 97% of the values right on 12 KIDs not seen before. See "Variety test".
+- **Tests:** 321 (`uv run pytest`; some run once per real KID); 4 of them need a running
   Postgres and are skipped unless `FUNDRAG_TEST_DATABASE_URL` is set (see "Running with Docker Compose").
 - **Environment:** Windows laptop, project in `C:\Projects\fund_explorer`, Python 3.14,
   uv, Docker Desktop on WSL 2. Code on GitHub: `gabortamas/fund-explorer` (public;
@@ -107,10 +109,11 @@ compare and understand funds, with every fact traceable to its KID (see "Product
   containers) must use Postgres.
 - PDFs and parsed files live in local folders, which containers in Kubernetes do not
   share by default.
-- Pages printed in two columns are read straight across, so the lines of the two columns
-  are mixed (Vanguard, Invesco, State Street). To be repaired before `parse`.
-- Several parts still follow iShares wording: the regex field extractor, the fund list
-  (`funds.py`) and the chunker's fund-name pattern. The variety test shows what breaks.
+- Total costs "at the recommended holding period" cannot be compared between funds with
+  different holding periods (1 day, 30 days, 3, 4 and 5 years). With only iShares this
+  hardly showed; the agent's comparison table must handle it before the 18 funds join.
+- Recognising funds in a question (`index/fundmatch.py`) has not been tried with the new
+  providers' names yet.
 - Prospectus: only the fee table is read as a table. Other umbrella-wide tables with one
   row per fund still come out as lines of text; the answer step is told to use a value
   only when it is clearly tied to the fund asked about.
@@ -141,9 +144,8 @@ compare and understand funds, with every fact traceable to its KID (see "Product
      chosen to differ: Luxembourg and French funds, swaps, leverage, money market, mixed.
      Collect the KIDs, see what breaks, repair it. Expected to break: the field patterns
      (`extract/rules.py`), fund and share-class names (`funds.py`). The collector is
-     ready: `uv run fundrag find --missing -u data/universe/variety_v1.csv`. **Do not run
-     `fundrag parse` after it yet:** the new KIDs would go into the corpus of the 24
-     iShares funds before the later steps can read them.
+     done (18 of 18) and so is the reading of the documents. Left: let the 18 funds join
+     the assistant. **Do not run `fundrag parse` before that:** the test sets assume 24 funds.
    - **Automatic ETF list:** plain code reads ESMA's public FIRDS files (every
      instrument on EU venues, ISIN and classification code); the collector agent finds
      the documents. To be tested: whether the classification code picks out the ETFs.
@@ -438,27 +440,42 @@ uv run fundrag find --missing -u data/universe/variety_v1.csv
    then close and reopen the terminal (setx only affects new windows). Check with
    `echo $env:ANTHROPIC_API_KEY`. Never put the key into a file in this repository.
 
-## Variety test (from 2 Jan)
+## Variety test (2 Jan)
 
-The question: what was built around BlackRock's documents without anyone noticing? The
-steps after collecting, unchanged, on the first KID of each new provider:
+The question: what was built around BlackRock's documents without anyone noticing? 18 KIDs
+of 6 other providers, all found by the collector. Six of them (one per provider) were used
+for repairing, like a training set; the other twelve were not opened until the code was
+frozen, and then measured once.
 
-| Provider | Sections | Fields found (of 33) | What is different |
+| | iShares (24 KIDs) | 6 training KIDs | 12 unseen KIDs |
 |---|---|---|---|
-| iShares (for comparison) | clean | 33 | |
-| Invesco | clean | 29 | two columns on page 1 |
-| Xtrackers | clean | 10 | `10.000 EUR` means ten thousand, in an English text |
-| Vanguard | "costs" found twice | 6 | `USD 4,500`, currency first; two columns |
-| Amundi | "Purpose" missing | 6 | `€4,140`, headings in capitals |
-| State Street | clean | 0 | spaces between words are lost; two columns |
+| Fields found before the repair | 33 of 33 | 0, 6, 6, 10, 10, 29 of 33 | not measured |
+| After the repair | unchanged | 197 of 197 stated values | 361 of 372 stated values (97%) |
 
-A missed field stays empty: no wrong value was found in the 51 that were filled. The
-percentage of fields found on iShares (100%) said nothing about other providers.
+Of the 11 misses, 9 were empty and 2 wrong: the benchmark of the leveraged fund, and an
+active fund called passive because it holds passive ETFs. These are now repaired too, so the
+twelve are used up as a test. The next honest measurement needs new documents.
+"Right" was judged by Claude comparing each value with the KID's text, not by a person.
+Before the repair, UBS's `USD 10 000` was read as 10: the only wrong value of the old rules.
 
-**How the repair is measured.** The first 6 funds are for repairing (the "training set").
-The other 12 are collected but not looked at until the repair is finished, and then
-measured once. Otherwise we would again measure how well the rules fit the documents they
-were written for.
+What had to change:
+
+- **Reading order (`parse/layout.py`):** pages in two columns are recognised and read one
+  column after the other. Lost spaces are restored. The text of the iShares KIDs is
+  unchanged, letter for letter.
+- **Headings (`parse/kid.py`):** other spellings; a heading counts only the first time;
+  footers are dropped.
+- **Fields (`extract/rules.py`):** built on phrases the law prescribes and on every notation
+  of money (`USD 4,500`, `€4,140`, `10.000 EUR`, `10 000 USD`).
+- **Names (`parse/names.py`):** one list of wordings for fund, share class and umbrella.
+  There used to be three copies of the iShares pattern.
+
+Funds held for less than a year (leveraged: 1 day; overnight rate: 30 days) have no "after 1
+year" values, and their cost impact is not annual and not comparable, as their KIDs say.
+Those cells stay empty.
+
+**Not done yet:** the 18 funds are not part of the assistant. `fundrag parse` would add them,
+but the test sets assume 24 funds ("which of all funds ...").
 
 ## Step 2: parsing KIDs into sections
 

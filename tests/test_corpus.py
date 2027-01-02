@@ -20,7 +20,7 @@ def test_real_kid_parses_cleanly(isin):
     record = LATEST[isin]
     sections = split_sections(extract_pages(config.DATA_DIR / record.path))
     assert check_sections(sections) == []
-    text = {s.key: s.text for s in sections}
+    text = {s.key: s.text.lower() for s in sections}  # providers differ in capitals
     assert "out of 7" in text["risk_indicator"]
-    assert "Recommended Holding Period" in text["holding_period"]
-    assert "Total costs" in text["costs_over_time"]
+    assert "recommended holding period" in text["holding_period"]
+    assert "total costs" in text["costs_over_time"]

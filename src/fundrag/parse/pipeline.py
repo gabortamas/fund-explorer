@@ -22,7 +22,7 @@ from fundrag import config
 from fundrag.collect import manifest
 from fundrag.parse.kid import Section, check_sections, extract_pages, split_sections
 
-PARSER_VERSION = "kid-sections-1"
+PARSER_VERSION = "kid-sections-2"  # 2: two-column pages, lost spaces, other providers' headings
 
 
 class ParsedDocument(BaseModel):
